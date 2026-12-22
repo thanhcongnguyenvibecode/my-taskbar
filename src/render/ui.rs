@@ -1,0 +1,174 @@
+//! Text and shapes in one consistent style, for the bar and the panels. Panels also get hit testing: what `button`
+//! draws is what the mouse can press.
+
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::System::Registry::*;
+use windows::core::*;
+use windows_numerics::Vector2;
+
+#[derive(Clone, Copy)]
+pub enum Font {
+    Body,
+    Bold,
+    Title,
+    Small,
+    Glyph,
+    SmallGlyph,
+}
+
+#[derive(Clone, Copy)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+pub struct Fonts([IDWriteTextFormat; 6]);
+
+impl Fonts {
+    pub fn new(dw: &IDWriteFactory, scale: f32) -> Result<Fonts> {
+        let make = |family, size: f32, weight| unsafe {
+            let f = dw.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * scale, w!("vi-vn"))?;
+            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            // Text that does not fit ends in an ellipsis.
+            f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dw.CreateEllipsisTrimmingSign(&f)?)?;
+            Ok::<_, Error>(f)
+        };
+        // The same code points exist in this font on Windows 10 and 11.
+        let (text, glyph) = (w!("Segoe UI"), w!("Segoe MDL2 Assets"));
+        Ok(Fonts([
+            make(text, 13.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            make(text, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+            make(text, 17.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+            make(text, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            make(glyph, 15.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            make(glyph, 10.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+        ]))
+    }
+}
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+pub fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+pub const BLUE: [f32; 3] = [0.04, 0.48, 1.0];
+pub const ORANGE: [f32; 3] = [1.0, 0.58, 0.0];
+pub const GREEN: [f32; 3] = [0.20, 0.78, 0.35];
+
+pub struct Ui<'a> {
+    pub c: &'a ID2D1DeviceContext,
+    pub brush: &'a ID2D1SolidColorBrush,
+    pub fonts: &'a Fonts,
+    pub light: bool,
+    pub hover: Option<u32>,
+    pub hits: Vec<(D2D_RECT_F, u32)>,
+}
+
+fn paragraph(dw: &IDWriteFactory, fonts: &Fonts, t: &str, font: Font, w: f32, h: f32) -> Result<IDWriteTextLayout> {
+    let t: Vec<u16> = t.encode_utf16().collect();
+    unsafe {
+        let l = dw.CreateTextLayout(&t, &fonts.0[font as usize], w, h)?;
+        l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+        l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+        l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+        Ok(l)
+    }
+}
+
+/// Height of `t` wrapped to `w`, at most `max`.
+pub fn text_height(dw: &IDWriteFactory, fonts: &Fonts, t: &str, font: Font, w: f32, max: f32) -> f32 {
+    let mut m = DWRITE_TEXT_METRICS::default();
+    let read = paragraph(dw, fonts, t, font, w, max).and_then(|l| unsafe { l.GetMetrics(&mut m) });
+    if read.is_ok() { m.height.min(max).ceil() } else { max }
+}
+
+pub fn text_width(dw: &IDWriteFactory, fonts: &Fonts, t: &str, font: Font) -> f32 {
+    let t: Vec<u16> = t.encode_utf16().collect();
+    let mut m = DWRITE_TEXT_METRICS::default();
+    unsafe {
+        if let Ok(l) = dw.CreateTextLayout(&t, &fonts.0[font as usize], 9999.0, 99.0) {
+            let _ = l.GetMetrics(&mut m);
+        }
+    }
+    m.widthIncludingTrailingWhitespace
+}
+
+impl Ui<'_> {
+    /// Text and icon colour of the current theme.
+    pub fn ink(&self, a: f32) {
+        let v = if self.light { 0.05 } else { 1.0 };
+        self.color([v, v, v], a);
+    }
+
+    pub fn color(&self, c: [f32; 3], a: f32) {
+        unsafe { self.brush.SetColor(&D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a }) };
+    }
+
+    pub fn fill(&self, r: D2D_RECT_F, radius: f32) {
+        unsafe { self.c.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, self.brush) };
+    }
+
+    pub fn text(&self, t: &str, font: Font, align: Align, r: D2D_RECT_F) {
+        let t: Vec<u16> = t.encode_utf16().collect();
+        let f = &self.fonts.0[font as usize];
+        let a = match align {
+            Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        };
+        unsafe {
+            let _ = f.SetTextAlignment(a);
+            self.c.DrawText(&t, f, &r, self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+
+    /// Text over several lines, from the top left.
+    pub fn paragraph(&self, dw: &IDWriteFactory, t: &str, font: Font, r: D2D_RECT_F) {
+        if let Ok(l) = paragraph(dw, self.fonts, t, font, r.right - r.left, r.bottom - r.top) {
+            unsafe { self.c.DrawTextLayout(Vector2 { X: r.left, Y: r.top }, &l, self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP) };
+        }
+    }
+
+    pub fn image(&self, b: &ID2D1Bitmap, r: D2D_RECT_F) {
+        unsafe { self.c.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, None, None) };
+    }
+
+    /// A raised piece of glass on the panel's own: lighter, with light caught on its edge.
+    pub fn card(&self, r: D2D_RECT_F, radius: f32) {
+        self.ink(if self.light { 0.06 } else { 0.10 });
+        self.fill(r, radius);
+        let (r, radius) = (D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radius - 0.5);
+        self.color([1.0; 3], if self.light { 0.55 } else { 0.16 });
+        unsafe { self.c.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, self.brush, 1.0, None) };
+    }
+
+    /// Draw with `f` only inside `r`.
+    pub fn clip(&mut self, r: D2D_RECT_F, f: impl FnOnce(&mut Self)) {
+        unsafe { self.c.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED) };
+        f(self);
+        unsafe { self.c.PopAxisAlignedClip() };
+    }
+
+    /// Make `r` pressable as `id` and light it up under the mouse. Leaves the text colour set.
+    pub fn button(&mut self, r: D2D_RECT_F, id: u32, radius: f32) {
+        self.hits.push((r, id));
+        if self.hover == Some(id) {
+            self.ink(0.13);
+            self.fill(r, radius);
+        }
+        self.ink(0.95);
+    }
+}
+
+pub fn light_theme() -> bool {
+    let (mut v, mut n) = (0u32, 4);
+    let _ = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), w!("SystemUsesLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)) };
+    v != 0
+}

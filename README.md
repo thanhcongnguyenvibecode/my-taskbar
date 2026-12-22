@@ -1,0 +1,52 @@
+# My Taskbar
+
+Taskbar liquid glass cho Windows 10 (2004+) / 11: một file exe Rust khoảng 630 KB, không WebView, không runtime.
+
+## Cài đặt
+
+Chạy `MyTaskbar-Setup.exe` (không cần quyền quản trị, cài cho người dùng hiện tại). Gỡ trong Settings > Apps > Installed apps.
+File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở lần chạy đầu.
+
+## Sử dụng
+
+- **Thoát, trả lại taskbar Windows:** `Ctrl+Alt+Shift+R`, hoặc chuột phải vào chỗ trống trên thanh > Thoát.
+- **Icon ứng dụng:** chuột trái mở / chuyển / thu nhỏ, chuột giữa mở cửa sổ mới, chuột phải ghim, đóng, chọn cửa sổ.
+- **Kéo tệp vào icon:** thả ngay để mở bằng ứng dụng đó, hoặc dừng nửa giây để cửa sổ của nó nổi lên rồi thả vào trong.
+- **Thông báo** của Windows và của Zalo hiện theo kiểu kính; bấm vào vẫn mở đúng nội dung như thông báo gốc. App tự vẽ thông báo khác: thêm vào `SELF_DRAWN` trong `src/system/toasts.rs`.
+- **Đồng hồ** mở lịch (cuộn để đổi tháng, có nút mở Thông báo của Windows).
+- **Pin** (máy không có pin: biểu tượng hai công tắc) mở trung tâm điều khiển. Bật / tắt ngay tại chỗ: Wi-Fi, Bluetooth, máy bay, phát Wi-Fi, ánh sáng ban đêm, âm lượng, độ sáng. Mở bảng hoặc trang của Windows: tiết kiệm pin, VPN, chiếu, truyền, chia sẻ, phụ đề, trợ năng, thiết bị âm thanh.
+- **Dưới cửa sổ lớn**, dải trống ở đáy màn hình được nối tiếp bằng màu mép dưới của cửa sổ, không lộ hình nền.
+- **Chuột phải vào chỗ trống:** Task Manager, ẩn / hiện taskbar Windows, tự chạy cùng Windows, cập nhật.
+- **Khay hệ thống** nằm ngay trên thanh; nút `<` mở các icon ẩn. Chọn icon luôn hiện trong Settings > Personalization > Taskbar > Other system tray icons.
+- Danh sách ghim lấy từ taskbar Windows; khi bạn ghim / bỏ ghim, nó được lưu ở `%APPDATA%\my-taskbar\pins.txt`.
+
+| Tham số | Tác dụng |
+|---|---|
+| `--still` | Nền kính tĩnh, chụp một lần: nhẹ nhất, và thanh hiện trong ảnh chụp màn hình |
+| `--keep-taskbar` | Không ẩn taskbar Windows, thanh nằm phía trên nó |
+| `--install`, `--uninstall [--quiet]` | Cài / gỡ không qua hộp thoại |
+
+## Phát hành bản cập nhật (OTA)
+
+Thanh hỏi GitHub Releases của `repository` trong `Cargo.toml` mỗi ngày một lần; có bản mới thì đồng hồ hiện chấm xanh, và chỉ cài khi người dùng bấm.
+
+1. Tăng `version` trong `Cargo.toml`.
+2. Chạy `scripts\release.ps1` (test, build, tạo `dist\MyTaskbar-Setup.exe`).
+3. Tạo release công khai với tag `v<version>`, đính kèm đúng file đó. GitHub tự tính SHA-256; thanh từ chối file không khớp.
+
+SHA-256 chống tải hỏng, không chống việc tài khoản GitHub bị chiếm: hãy bật xác thực hai lớp.
+
+## Mã nguồn
+
+| Nơi | Việc |
+|---|---|
+| `src/main.rs`, `window.rs` | Khởi động, vòng lặp chính, hàng đợi sự kiện |
+| `src/bar/` | Thanh: trạng thái (`mod`), kích thước và phóng to (`layout`), vẽ (`paint`), dải dưới cửa sổ lớn (`strip`), các hành động (`action`) |
+| `src/panel/` | Bảng kính: cửa sổ chung (`mod`), `calendar`, `control`, `menu`, `toasts`. Bảng mới = thêm một `View` |
+| `src/render/` | Direct3D (`gpu`), chụp nền (`capture`), chữ và nút (`ui`), kính (`glass.hlsl`) |
+| `src/system/` | Windows, không vẽ gì: ứng dụng, khay, âm lượng / sóng (`controls`), công tắc nhanh (`switches`), kéo thả (`drop`), thông báo (`toasts`), ẩn taskbar, tự khởi động |
+| `src/setup.rs`, `update.rs` | Cài đặt, cập nhật |
+
+Thiết kế, bẫy đã gặp và cách kiểm tra: xem [CLAUDE.md](CLAUDE.md). `cargo test` chạy các kiểm tra; `scripts\measure.ps1` đo RAM và CPU của thanh đang chạy, báo lỗi nếu RAM riêng vượt 100 MB.
+
+Ý tưởng khúc xạ kính, tiến trình canh giữ taskbar và cách nhận icon khay lấy từ [Lucent](https://github.com/Ayoub-Yone/Lucent) (MIT); mã được viết lại từ đầu.

@@ -1,0 +1,290 @@
+//! The glass pop-ups above the bar. `Panel` is the window: placement, glass, mouse, keyboard, closing. What it shows is
+//! a `View`: `calendar`, `control` or `menu`. A new pop-up only needs a new `View`.
+
+pub mod calendar;
+pub mod control;
+pub mod menu;
+pub mod toasts;
+
+use windows::Win32::Foundation::*;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+use crate::bar::action::Action;
+use crate::render::gpu::{Glass, Gpu, Surface};
+use crate::render::ui::{Fonts, Ui, inside};
+use crate::window::{self, Event};
+
+/// What a click leads to.
+pub enum Outcome {
+    /// Stay open and redraw.
+    Keep,
+    /// Close, then do this.
+    Do(Action),
+}
+
+/// Contents of a panel. Coordinates are dip from its top left corner; ids are whatever `paint` gives its buttons.
+pub trait View {
+    fn size(&self) -> (f32, f32);
+    fn paint(&self, ui: &mut Ui);
+    fn click(&mut self, id: u32) -> Outcome;
+    /// Corner radius.
+    fn radius(&self) -> f32 {
+        20.0
+    }
+    /// Is `id` a slider?
+    fn slides(&self, _id: u32) -> bool {
+        false
+    }
+    /// Slider `id` moved to `at`, 0..1.
+    fn slide(&mut self, _id: u32, _at: f32) {}
+    /// Current position of slider `id`, for the keyboard.
+    fn position(&self, _id: u32) -> f32 {
+        0.0
+    }
+    fn wheel(&mut self, _up: bool) {}
+    /// Is something moving, so that the next frame is needed too?
+    fn moving(&self) -> bool {
+        false
+    }
+}
+
+/// Room around the glass for its shadow, dip.
+const EDGE: f32 = 22.0;
+const GAP: f32 = 9.0;
+/// Shown at the latest this long after opening, even without its backdrop.
+const TIMER_REVEAL: usize = 1;
+
+pub struct Panel {
+    pub hwnd: HWND,
+    /// Shows up without taking the focus, and stays until told to close.
+    passive: bool,
+    pub dirty: bool,
+    surface: Option<Surface>,
+    view: Option<Box<dyn View>>,
+    /// What it was opened from, so that the same click closes it.
+    owner: u32,
+    rect: RECT,
+    s: f32,
+    shown: bool,
+    hits: Vec<(windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, u32)>,
+    hover: Option<u32>,
+    sliding: Option<u32>,
+}
+
+impl Panel {
+    pub fn new(passive: bool) -> Result<Panel> {
+        let hwnd = window::create(WS_EX_NOREDIRECTIONBITMAP | if passive { WS_EX_NOACTIVATE } else { Default::default() })?;
+        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], hover: None, sliding: None })
+    }
+
+    pub fn owner(&self) -> Option<u32> {
+        self.view.as_ref().map(|_| self.owner)
+    }
+
+    /// Lay the panel out centred on `x`, its bottom just above `y`. It shows itself once the
+    /// desktop behind it was captured.
+    pub fn open(&mut self, view: Box<dyn View>, owner: u32, gpu: &Gpu, monitor: RECT, (x, y): (i32, i32), s: f32) -> Result<()> {
+        self.close();
+        let (w, h) = view.size();
+        let (pw, ph) = (((w + 2.0 * EDGE) * s).ceil() as i32, ((h + 2.0 * EDGE) * s).ceil() as i32);
+        // The shadow may leave the screen, the glass keeps its distance.
+        let slack = ((EDGE - GAP) * s) as i32;
+        let left = (x - pw / 2).min(monitor.right - pw + slack).max(monitor.left - slack);
+        let bottom = y - (GAP * s) as i32 + (EDGE * s) as i32;
+        self.rect = RECT { left, top: bottom - ph, right: left + pw, bottom };
+        (self.s, self.owner, self.hover, self.sliding) = (s, owner, None, None);
+        self.surface = Some(gpu.surface(self.hwnd)?);
+        self.view = Some(view);
+        self.dirty = true;
+        unsafe {
+            SetWindowPos(self.hwnd, Some(HWND_TOPMOST), left, bottom - ph, pw, ph, SWP_NOACTIVATE)?;
+            SetTimer(Some(self.hwnd), TIMER_REVEAL, 250, None);
+        }
+        Ok(())
+    }
+
+    pub fn close(&mut self) {
+        if self.view.take().is_some() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_REVEAL);
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+            // Its buffers are not kept for next time.
+            (self.surface, self.shown, self.dirty) = (None, false, false);
+            self.hits.clear();
+        }
+    }
+
+    /// Show it as soon as the glass has something to show.
+    pub fn backdrop(&mut self, gpu: &Gpu, fonts: &Fonts, light: bool, seen: &RECT) {
+        if self.view.is_some() && !self.shown && gpu.covers(seen) {
+            self.reveal(gpu, fonts, light);
+        }
+        self.dirty |= self.shown;
+    }
+
+    pub fn reveal(&mut self, gpu: &Gpu, fonts: &Fonts, light: bool) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_REVEAL);
+        }
+        if self.shown || self.view.is_none() {
+            return;
+        }
+        self.shown = true;
+        if self.paint(gpu, fonts, light).is_err() {
+            return self.close();
+        }
+        if let Some(s) = &self.surface {
+            let _ = gpu.appear(s, 12.0 * self.s);
+        }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, if self.passive { SW_SHOWNOACTIVATE } else { SW_SHOW });
+            if !self.passive {
+                let _ = SetForegroundWindow(self.hwnd);
+            }
+        }
+    }
+
+    pub fn rect(&self) -> RECT {
+        self.rect
+    }
+
+    pub fn visible(&self) -> bool {
+        self.shown
+    }
+
+    pub fn paint(&mut self, gpu: &Gpu, fonts: &Fonts, light: bool) -> Result<()> {
+        self.dirty = self.view.as_ref().is_some_and(|v| v.moving());
+        let (Some(view), Some(surface)) = (&self.view, &mut self.surface) else { return Ok(()) };
+        let (s, (w, h)) = (self.s, view.size());
+        let size = ((self.rect.right - self.rect.left) as u32, (self.rect.bottom - self.rect.top) as u32);
+        let glass = Glass {
+            pill: [size.0 as f32 / 2.0, size.1 as f32 / 2.0, w * s / 2.0, h * s / 2.0],
+            opt: [view.radius() * s, s, 0.0, 1.55],
+            // More tint than the bar: this one is read, not glanced at.
+            tint: if light { [0.96, 0.97, 1.0, 0.66] } else { [0.08, 0.09, 0.11, 0.64] },
+            ..Default::default()
+        };
+        let mut hits = vec![];
+        gpu.render(surface, size, (self.rect.left, self.rect.top), &[glass], true, |c, brush| unsafe {
+            c.SetTransform(&windows_numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: EDGE * s, M32: EDGE * s });
+            let mut ui = Ui { c, brush, fonts, light, hover: self.hover, hits: vec![] };
+            view.paint(&mut ui);
+            hits = ui.hits;
+            c.SetTransform(&windows_numerics::Matrix3x2::identity());
+        })?;
+        self.hits = hits;
+        Ok(())
+    }
+
+    fn at(&self, e: &Event) -> (f32, f32) {
+        let p = e.point();
+        (p.x as f32 / self.s - EDGE, p.y as f32 / self.s - EDGE)
+    }
+
+    fn slide(&mut self, id: u32, x: f32) {
+        if let (Some((r, _)), Some(v)) = (self.hits.iter().find(|h| h.1 == id), &mut self.view) {
+            v.slide(id, ((x - r.left) / (r.right - r.left)).clamp(0.0, 1.0));
+            self.dirty = true;
+        }
+    }
+
+    fn press(&mut self, id: u32) -> Option<Action> {
+        self.dirty = true;
+        match self.view.as_mut()?.click(id) {
+            Outcome::Keep => None,
+            Outcome::Do(a) => {
+                self.close();
+                Some(a)
+            }
+        }
+    }
+
+    pub fn handle(&mut self, e: &Event) -> Option<Action> {
+        let (x, y) = self.at(e);
+        let view = self.view.as_mut()?;
+        match e.msg {
+            WM_MOUSELEAVE => {
+                (self.hover, self.dirty) = (None, true);
+            }
+            WM_MOUSEMOVE => {
+                let _ = unsafe { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 }) };
+                if let Some(id) = self.sliding {
+                    self.slide(id, x);
+                    return None;
+                }
+                let over = self.hits.iter().rev().find(|h| inside(&h.0, x, y)).map(|h| h.1);
+                if over != self.hover {
+                    self.hover = over;
+                    self.dirty = true;
+                }
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                let id = self.hits.iter().rev().find(|h| inside(&h.0, x, y)).map(|h| h.1);
+                if let Some(id) = id.filter(|id| view.slides(*id)) {
+                    self.sliding = Some(id);
+                    unsafe { SetCapture(self.hwnd) };
+                    self.slide(id, x);
+                }
+            }
+            WM_LBUTTONUP => {
+                if self.sliding.take().is_some() {
+                    let _ = unsafe { ReleaseCapture() };
+                    return None;
+                }
+                let (w, h) = view.size();
+                if x < 0.0 || y < 0.0 || x > w || y > h {
+                    if !self.passive {
+                        self.close(); // the shadow: outside, to the eye
+                    }
+                    return None;
+                }
+                let id = self.hits.iter().rev().find(|h| inside(&h.0, x, y)).map(|h| h.1)?;
+                if !view.slides(id) {
+                    return self.press(id);
+                }
+            }
+            WM_MOUSEWHEEL => {
+                view.wheel((e.w.0 >> 16) as i16 > 0);
+                self.dirty = true;
+            }
+            WM_KEYDOWN => return self.key(VIRTUAL_KEY(e.w.0 as u16)),
+            // Late news from an earlier opening do not count: check who is in front now.
+            WM_ACTIVATE if self.shown && !self.passive && e.w.0 as u32 & 0xFFFF == WA_INACTIVE && unsafe { GetForegroundWindow() } != self.hwnd => self.close(),
+            _ => {}
+        }
+        None
+    }
+
+    /// Arrows or Tab walk through the buttons, Enter presses, left and right move a slider, Esc closes.
+    fn key(&mut self, k: VIRTUAL_KEY) -> Option<Action> {
+        let view = self.view.as_mut()?;
+        let slider = self.hover.filter(|id| view.slides(*id));
+        match (k, slider) {
+            (VK_ESCAPE, _) => self.close(),
+            (VK_PRIOR | VK_NEXT, _) => view.wheel(k == VK_PRIOR),
+            (VK_LEFT | VK_RIGHT, Some(id)) => {
+                let step = if k == VK_RIGHT { 0.05 } else { -0.05 };
+                view.slide(id, (view.position(id) + step).clamp(0.0, 1.0));
+            }
+            (VK_DOWN | VK_RIGHT | VK_TAB | VK_UP | VK_LEFT, _) if !self.hits.is_empty() => {
+                let n = self.hits.len();
+                let now = self.hits.iter().position(|h| Some(h.1) == self.hover);
+                let next = match (now, matches!(k, VK_UP | VK_LEFT)) {
+                    (None, false) => 0,
+                    (None, true) => n - 1,
+                    (Some(i), false) => (i + 1) % n,
+                    (Some(i), true) => (i + n - 1) % n,
+                };
+                self.hover = Some(self.hits[next].1);
+            }
+            (VK_RETURN | VK_SPACE, None) => return self.hover.and_then(|id| self.press(id)),
+            _ => return None,
+        }
+        self.dirty = true;
+        None
+    }
+}

@@ -1,0 +1,328 @@
+//! Which apps the bar shows: pinned ones plus every window Windows itself would put on the taskbar.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1DeviceContext};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{DeleteObject, HPALETTE};
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Shell::PropertiesSystem::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+/// What identifies an app: its AppUserModelID and/or its executable (both lowercase, empty = unknown).
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Ident {
+    pub aumid: String,
+    pub exe: String,
+}
+
+impl Ident {
+    fn new(aumid: &str, exe: &str) -> Ident {
+        Ident { aumid: aumid.to_lowercase(), exe: exe.to_lowercase() }
+    }
+
+    pub fn same(&self, o: &Ident) -> bool {
+        if !self.aumid.is_empty() && self.aumid == o.aumid {
+            return true;
+        }
+        // Installed web apps share the browser's exe, and every UWP window belongs to one host exe.
+        let shared = |i: &Ident| i.aumid.contains("_crx_") || i.exe.ends_with("applicationframehost.exe");
+        !self.exe.is_empty() && self.exe == o.exe && !shared(self) && !shared(o)
+    }
+}
+
+pub struct App {
+    pub id: Ident,
+    pub name: String,
+    /// What ShellExecute opens: a .lnk, an .exe or shell:AppsFolder\<aumid>.
+    pub launch: String,
+    pub pinned: bool,
+    /// Front-most first.
+    pub windows: Vec<HWND>,
+    pub icon: Option<ID2D1Bitmap>,
+    pub bounce: Option<std::time::Instant>,
+}
+
+pub fn is_app_window(h: HWND) -> bool {
+    unsafe {
+        let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32);
+        if !IsWindowVisible(h).as_bool() || ex.contains(WS_EX_TOOLWINDOW) {
+            return false;
+        }
+        if !ex.contains(WS_EX_APPWINDOW) && (ex.contains(WS_EX_NOACTIVATE) || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid())) {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
+        cloaked == 0 && !matches!(class(h).as_str(), "Progman" | "WorkerW")
+    }
+}
+
+/// If windows reach down to `bottom` along the whole width of `m` (one maximized window, or some side by side), the
+/// rearmost one needed for that.
+pub fn cover_bottom(m: &RECT, bottom: i32) -> Option<HWND> {
+    struct Search {
+        spans: Vec<(i32, i32)>,
+        m: RECT,
+        bottom: i32,
+        last: Option<HWND>,
+    }
+    extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        unsafe {
+            let s = &mut *(l.0 as *mut Search);
+            let mut r = RECT::default();
+            if is_app_window(h)
+                && !IsIconic(h).as_bool()
+                && DwmGetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_ok()
+                && (r.bottom - s.bottom).abs() <= if IsZoomed(h).as_bool() { 16 } else { 3 }
+            {
+                s.spans.push((r.left, r.right));
+                if spans_cover(&mut s.spans, s.m.left, s.m.right) {
+                    s.last = Some(h);
+                }
+            }
+            s.last.is_none().into()
+        }
+    }
+    let mut s = Search { spans: vec![], m: *m, bottom, last: None };
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut s as *mut _ as isize)) };
+    s.last
+}
+
+/// Gaps of a few pixels do not count.
+fn spans_cover(spans: &mut [(i32, i32)], left: i32, right: i32) -> bool {
+    spans.sort();
+    let reached = spans.iter().fold(left, |x, s| if s.0 <= x + 4 { x.max(s.1) } else { x });
+    reached + 4 >= right
+}
+
+pub fn class(h: HWND) -> String {
+    let mut b = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut b) };
+    String::from_utf16_lossy(&b[..n as usize])
+}
+
+pub fn title(h: HWND) -> String {
+    let mut b = [0u16; 256];
+    let n = unsafe { GetWindowTextW(h, &mut b) };
+    String::from_utf16_lossy(&b[..n as usize])
+}
+
+fn aumid_of(store: &IPropertyStore) -> String {
+    unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.map(|v| v.to_string()).unwrap_or_default()
+}
+
+pub fn exe_of(h: HWND) -> String {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let mut b = [0u16; 1024];
+        let mut n = b.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        if ok { String::from_utf16_lossy(&b[..n as usize]) } else { String::new() }
+    }
+}
+
+fn shell_item<T: Interface>(path: &str) -> Result<T> {
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }
+}
+
+fn apps_folder(aumid: &str) -> String {
+    format!("shell:AppsFolder\\{aumid}")
+}
+
+fn pins_file() -> PathBuf {
+    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("my-taskbar").join("pins.txt")
+}
+
+fn pin(name: String, id: Ident, launch: String) -> App {
+    App { id, name, launch, pinned: true, windows: vec![], icon: None, bounce: None }
+}
+
+/// One pin per line: name, aumid, exe, launch, separated by tabs.
+fn parse_pins(text: &str) -> Vec<App> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.len() == 4 && !f[3].is_empty()).then(|| pin(f[0].into(), Ident::new(f[1], f[2]), f[3].into()))
+        })
+        .collect()
+}
+
+fn format_pins(apps: &[App]) -> String {
+    apps.iter().filter(|a| a.pinned).map(|a| format!("{}\t{}\t{}\t{}\n", a.name.replace(['\t', '\n', '\r'], " "), a.id.aumid, a.id.exe, a.launch)).collect()
+}
+
+pub fn save_pins(apps: &[App]) -> std::io::Result<()> {
+    let f = pins_file();
+    std::fs::create_dir_all(f.parent().unwrap())?;
+    std::fs::write(f, format_pins(apps))
+}
+
+/// Our own list once the user changed a pin, otherwise the shortcuts pinned to the Windows taskbar.
+pub fn load_pins() -> Vec<App> {
+    if let Ok(t) = std::fs::read_to_string(pins_file()) {
+        return parse_pins(&t);
+    }
+    let dir = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+    let mut out: Vec<App> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| read_link(&e.path())).collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn read_link(path: &std::path::Path) -> Option<App> {
+    if !path.extension()?.eq_ignore_ascii_case("lnk") {
+        return None;
+    }
+    let full = path.to_str()?;
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(full), STGM_READ).ok()?;
+        let mut b = [0u16; 1024];
+        let _ = link.GetPath(&mut b, std::ptr::null_mut(), 0);
+        let mut exe = String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]);
+        let aumid = link.cast::<IPropertyStore>().map(|s| aumid_of(&s)).unwrap_or_default();
+        // File Explorer's own shortcut names no exe, and its windows carry no AUMID.
+        if exe.is_empty() && aumid.eq_ignore_ascii_case("Microsoft.Windows.Explorer") {
+            exe = format!(r"{}\explorer.exe", std::env::var("SystemRoot").unwrap_or_default());
+        }
+        Some(pin(path.file_stem()?.to_string_lossy().into(), Ident::new(&aumid, &exe), full.into()))
+    }
+}
+
+/// Window identities, looked up once per window.
+#[derive(Default)]
+pub struct Idents(HashMap<isize, Ident>);
+
+impl Idents {
+    fn get(&mut self, h: HWND) -> Ident {
+        if let Some(i) = self.0.get(&(h.0 as isize)) {
+            return i.clone();
+        }
+        let aumid = unsafe { SHGetPropertyStoreForWindow::<IPropertyStore>(h) }.map(|s| aumid_of(&s)).unwrap_or_default();
+        let id = Ident::new(&aumid, &exe_of(h));
+        // A UWP frame gets its AUMID a moment after it appears: ask again next time.
+        if !(id.aumid.is_empty() && id.exe.ends_with("applicationframehost.exe")) {
+            self.0.insert(h.0 as isize, id.clone());
+        }
+        id
+    }
+}
+
+/// Re-read the open windows into `apps`, keeping order and icons.
+pub fn refresh(apps: &mut Vec<App>, idents: &mut Idents) {
+    unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
+        if is_app_window(h) {
+            unsafe { (*(out.0 as *mut Vec<HWND>)).push(h) };
+        }
+        true.into()
+    }
+    let mut open: Vec<HWND> = vec![];
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut open as *mut _ as isize)) };
+    idents.0.retain(|h, _| open.iter().any(|o| o.0 as isize == *h));
+
+    let before: Vec<usize> = apps.iter().map(|a| a.windows.len()).collect();
+    apps.iter_mut().for_each(|a| a.windows.clear());
+    for h in open {
+        let id = idents.get(h);
+        if let Some(a) = apps.iter_mut().find(|a| a.id.same(&id)) {
+            a.windows.push(h);
+            continue;
+        }
+        let folder = apps_folder(&id.aumid);
+        let known = !id.aumid.is_empty() && shell_item::<IShellItem>(&folder).is_ok();
+        let launch = if known { folder } else { id.exe.clone() };
+        let name = title(h);
+        apps.push(App { pinned: false, windows: vec![h], ..pin(name, id, launch) });
+    }
+    for (a, n) in apps.iter_mut().zip(before) {
+        if a.windows.len() > n {
+            a.bounce = None;
+        }
+    }
+    apps.retain(|a| a.pinned || !a.windows.is_empty());
+}
+
+/// The app's shell icon at `px`, straight into a Direct2D bitmap.
+pub fn load_icon(d2d: &ID2D1DeviceContext, wic: &IWICImagingFactory, app: &App, px: i32) -> Option<ID2D1Bitmap> {
+    let folder = apps_folder(&app.id.aumid);
+    let sources = [if app.id.aumid.is_empty() { "" } else { &folder }, &app.id.exe, &app.launch];
+    sources.into_iter().filter(|s| !s.is_empty()).find_map(|s| shell_icon(d2d, wic, s, px))
+}
+
+/// Icon of anything the shell can name.
+pub fn shell_icon(d2d: &ID2D1DeviceContext, wic: &IWICImagingFactory, name: &str, px: i32) -> Option<ID2D1Bitmap> {
+    unsafe {
+        let hbm = shell_item::<IShellItemImageFactory>(name).ok()?.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        // The shell hands out straight alpha; Direct2D wants it premultiplied, or curved edges come out jagged.
+        let bmp = wic.CreateBitmapFromHBITMAP(hbm, HPALETTE::default(), WICBitmapUseAlpha);
+        let _ = DeleteObject(hbm.into());
+        let bmp = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &bmp.ok()?).ok()?;
+        d2d.CreateBitmapFromWicBitmap(&bmp, None).ok().and_then(|b| b.cast().ok())
+    }
+}
+
+/// The Start menu entry called `name`, as a name for the shell. Looking takes a while: not for the main thread.
+pub fn installed(name: &str) -> Option<String> {
+    static KNOWN: std::sync::Mutex<Option<HashMap<String, Option<String>>>> = std::sync::Mutex::new(None);
+    let find = || unsafe {
+        let all: IEnumShellItems = shell_item::<IShellItem>("shell:AppsFolder").ok()?.BindToHandler(None, &BHID_EnumItems).ok()?;
+        let text = |i: &IShellItem, form| {
+            let p = i.GetDisplayName(form).ok()?;
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as _));
+            s
+        };
+        loop {
+            let mut one = [None];
+            all.Next(&mut one, None).ok()?;
+            let item = one[0].take()?;
+            if text(&item, SIGDN_NORMALDISPLAY)?.eq_ignore_ascii_case(name) {
+                return Some(apps_folder(&text(&item, SIGDN_PARENTRELATIVEPARSING)?));
+            }
+        }
+    };
+    KNOWN.lock().unwrap().get_or_insert_default().entry(name.to_owned()).or_insert_with(find).clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_side_by_side_cover_the_width() {
+        assert!(spans_cover(&mut [(-8, 1008)], 0, 1000));
+        assert!(spans_cover(&mut [(500, 1000), (0, 500)], 0, 1000));
+        assert!(!spans_cover(&mut [(0, 400), (500, 1000)], 0, 1000));
+        assert!(!spans_cover(&mut [(0, 800), (100, 700)], 0, 1000));
+        assert!(!spans_cover(&mut [], 0, 1000));
+    }
+
+    #[test]
+    fn identity() {
+        let edge = Ident::new("MSEdge", r"C:\Edge\msedge.exe");
+        assert!(edge.same(&Ident::new("", r"c:\edge\MSEDGE.exe")));
+        assert!(edge.same(&Ident::new("msedge", "")));
+        assert!(!edge.same(&Ident::new("msedge._crx_abc", r"C:\Edge\msedge.exe")), "a web app is its own app");
+        let host = r"C:\Windows\System32\ApplicationFrameHost.exe";
+        assert!(!Ident::new("Calc!App", host).same(&Ident::new("Settings!App", host)));
+        assert!(!Ident::default().same(&Ident::default()), "unknown windows are never grouped");
+    }
+
+    #[test]
+    fn pins_round_trip() {
+        let text = "File Explorer\tmicrosoft.windows.explorer\t\tC:\\x y\\File Explorer.lnk\nbroken line\nNo launch\ta\tb\t\n";
+        let pins = parse_pins(text);
+        assert_eq!(pins.len(), 1);
+        assert_eq!(format_pins(&pins), text.lines().next().unwrap().to_owned() + "\n");
+    }
+}

@@ -1,0 +1,925 @@
+//! The bar itself: its state, how it reacts to the mouse and to Windows, and when it draws.
+//!
+//! Two windows: `view` shows the glass and lets every click through; `input` is an invisible strip on top of the
+//! pill that takes the mouse, so the shadow and tooltip area never block the apps behind.
+
+pub mod action;
+pub mod layout;
+mod paint;
+mod strip;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Instant;
+
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+use crate::panel::calendar::Calendar;
+use crate::panel::control::Control;
+use crate::panel::menu::{Item, Menu};
+use crate::panel::toasts::Toasts;
+use crate::panel::{Panel, View};
+use crate::render::capture::WM_BACKDROP;
+use crate::render::gpu::{Glass, Gpu, Surface};
+use crate::render::ui::{Fonts, Ui, light_theme};
+use crate::system::apps::{self, App, Ident};
+use crate::system::controls::WM_CONTROLS;
+use crate::system::drop::{self, WM_DRAG};
+use crate::system::toasts::{self, WM_TOASTS};
+use crate::system::tray::{self, WM_TRAY, explorer_tray};
+use crate::system::{autostart, open, press, taskbar, warn};
+use crate::update::WM_UPDATE;
+use crate::window::{self, Event};
+use action::Action;
+use layout::*;
+use strip::Strip;
+
+const TIMER_REFRESH: usize = 1;
+const TIMER_MINUTE: usize = 2;
+const TIMER_COVER: usize = 3;
+const TIMER_SPRING: usize = 4;
+
+// Which panel is open, so that a second click on its button closes it.
+const CALENDAR: u32 = 1;
+const CONTROL: u32 = 2;
+const MENU: u32 = 3;
+const TOASTS: u32 = 4;
+
+pub struct Bar {
+    view: HWND,
+    input: HWND,
+    panel: Panel,
+    /// Notifications.
+    banner: Panel,
+    strip: Strip,
+    strip_dirty: bool,
+    /// A look at the windows above is due.
+    cover_due: bool,
+    still: bool,
+    gpu: Option<Gpu>,
+    surface: Option<Surface>,
+    wic: IWICImagingFactory,
+    dw: IDWriteFactory,
+    /// For the bar in px, for panels in dip.
+    fonts: Option<Fonts>,
+    panel_fonts: Fonts,
+    monitor: RECT,
+    s: f32,
+    light: bool,
+    apps: Vec<App>,
+    idents: apps::Idents,
+    flashing: HashSet<isize>,
+    /// Tray icons on the bar now, with their bitmap once drawn.
+    tray: Vec<(tray::Icon, Option<ID2D1Bitmap>)>,
+    /// Some tray icons are in the overflow / the overflow is open.
+    overflow: bool,
+    expanded: bool,
+    double: bool,
+    /// Something is being dragged over the bar; with files in it.
+    drag: Option<bool>,
+    foreground: HWND,
+    base: Vec<Slot>,
+    width: f32,
+    /// Slots as last drawn (hit testing).
+    shown: Vec<Slot>,
+    /// Window rect on screen, and the resting pill's left edge inside it.
+    win: RECT,
+    left: f32,
+    /// What the bar's glass can see.
+    seen: RECT,
+    mouse: (f32, f32),
+    hover: bool,
+    /// How far the magnification wave is up, 0..1.
+    amount: f32,
+    /// The small button under the mouse, and how lit it is, 0..1.
+    hot: Option<Kind>,
+    heat: f32,
+    last: Instant,
+    tip: Option<(Kind, String)>,
+    visible: bool,
+    dirty: bool,
+}
+
+/// Move `v` towards `goal`, closing the gap in about `time` seconds.
+fn ease(v: f32, goal: f32, dt: f32, time: f32) -> f32 {
+    let v = v + (goal - v) * (1.0 - (-dt / time).exp());
+    if (goal - v).abs() < 0.004 { goal } else { v }
+}
+
+fn union(a: RECT, b: RECT) -> RECT {
+    RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
+}
+
+fn clip(a: RECT, to: RECT) -> RECT {
+    RECT { left: a.left.max(to.left), top: a.top.max(to.top), right: a.right.min(to.right), bottom: a.bottom.min(to.bottom) }
+}
+
+impl Bar {
+    /// `still`: one background picture instead of the live one; the bar then shows in screenshots.
+    pub fn new(mut still: bool) -> Result<Bar> {
+        unsafe {
+            let view = window::create(WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP)?;
+            let input = window::create(WS_EX_NOACTIVATE | WS_EX_LAYERED)?;
+            let panel = Panel::new(false)?;
+            let banner = Panel::new(true)?;
+            let strip = Strip::new()?;
+            SetLayeredWindowAttributes(input, COLORREF(0), 1, LWA_ALPHA)?;
+            // The glass must see what is behind the bar, not the bar itself. Before Windows 10 2004 that is not
+            // possible, and one picture has to do.
+            if !still {
+                still = [view, input, panel.hwnd, banner.hwnd, strip.hwnd].iter().any(|h| SetWindowDisplayAffinity(*h, WDA_EXCLUDEFROMCAPTURE).is_err());
+            }
+            let _ = RegisterShellHookWindow(input);
+            let _ = drop::accept(input);
+            let _ = RegisterHotKey(Some(input), 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_R.0 as u32);
+            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            Ok(Bar {
+                view,
+                input,
+                panel,
+                banner,
+                strip,
+                strip_dirty: false,
+                cover_due: false,
+                still,
+                gpu: None,
+                surface: None,
+                wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
+                panel_fonts: Fonts::new(&dw, 1.0)?,
+                dw,
+                fonts: None,
+                monitor: RECT::default(),
+                s: 0.0,
+                light: light_theme(),
+                apps: apps::load_pins(),
+                idents: Default::default(),
+                flashing: HashSet::new(),
+                tray: vec![],
+                overflow: false,
+                expanded: false,
+                double: false,
+                drag: None,
+                foreground: HWND::default(),
+                base: vec![],
+                width: 0.0,
+                shown: vec![],
+                win: RECT::default(),
+                left: 0.0,
+                seen: RECT::default(),
+                mouse: (0.0, 0.0),
+                hover: false,
+                amount: 0.0,
+                hot: None,
+                heat: 0.0,
+                last: Instant::now(),
+                tip: None,
+                visible: true,
+                dirty: true,
+            })
+        }
+    }
+
+    /// Put the bar on screen.
+    pub fn start(&mut self) -> Result<()> {
+        if self.still {
+            std::thread::sleep(std::time::Duration::from_millis(300)); // let the hidden taskbar leave the picture
+        }
+        self.display_changed()?;
+        let since = Instant::now();
+        while self.still && !self.gpu.as_ref().is_some_and(|g| g.covers(&self.seen)) && since.elapsed().as_secs() < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        self.show(self.visible);
+        tray::start(self.input);
+        toasts::start(self.input);
+        crate::update::start(self.input);
+        arm_minute(self.input);
+        Ok(())
+    }
+
+    /// Is there anything to draw?
+    pub fn busy(&self) -> bool {
+        self.dirty || self.animating() || [&self.panel, &self.banner].iter().any(|p| p.dirty && p.visible())
+    }
+
+    fn animating(&self) -> bool {
+        self.visible && (self.amount != self.wave() || self.heat != self.hot.is_some() as u8 as f32 || self.apps.iter().any(|a| a.bounce.is_some()))
+    }
+
+    /// Icons rise only while the mouse is among them: over the small buttons they would crowd what is being aimed at.
+    fn wave(&self) -> f32 {
+        let end = self.shown.iter().find(|s| s.kind == Kind::Sep).map_or(0.0, |s| s.x);
+        (self.hover && self.mouse.0 - self.left < end) as u8 as f32
+    }
+
+    fn slots(&self, s: f32) -> (Vec<Slot>, f32) {
+        slots(self.apps.len(), self.overflow, self.tray.len(), s)
+    }
+
+    fn drop_bitmaps(&mut self) {
+        self.apps.iter_mut().for_each(|a| a.icon = None);
+        self.tray.iter_mut().for_each(|t| t.1 = None);
+    }
+
+    fn tray_changed(&mut self) {
+        let mut all = tray::icons();
+        let overflow = all.iter().any(|i| !i.promoted);
+        all.retain(|i| i.promoted || self.expanded);
+        let mut old = std::mem::take(&mut self.tray);
+        let before = (old.len(), self.overflow);
+        let mut redraw = false;
+        self.tray = all
+            .into_iter()
+            .map(|i| {
+                // Same picture: keep the bitmap. Apps update tooltips far more often than icons.
+                let kept = old.iter_mut().find(|o| matches!((&o.0.image, &i.image), (Some(a), Some(b)) if Arc::ptr_eq(a, b))).and_then(|o| o.1.take());
+                redraw |= kept.is_none();
+                (i, kept)
+            })
+            .collect();
+        self.overflow = overflow;
+        if before != (self.tray.len(), overflow) {
+            self.layout();
+        }
+        self.dirty |= redraw;
+    }
+
+    /// (Re)build everything that depends on the display: monitor, scale, device.
+    fn display_changed(&mut self) -> Result<()> {
+        unsafe {
+            let mon = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(mon, &mut info);
+            self.monitor = info.rcMonitor;
+            self.drop_bitmaps(); // they belong to the old device
+            self.panel.close();
+            self.banner.close();
+            self.strip.hide();
+            (self.surface, self.gpu) = (None, None);
+            let gpu = Gpu::new(self.input, mon, self.still)?;
+            self.surface = Some(gpu.surface(self.view)?);
+            self.gpu = Some(gpu);
+            if !self.visible {
+                self.show(false); // the new capture starts paused too
+            }
+            self.win = RECT::default();
+            self.refresh();
+            self.layout();
+            self.show_toasts();
+        }
+        Ok(())
+    }
+
+    fn layout(&mut self) {
+        if self.gpu.is_none() {
+            return;
+        }
+        let (mut dx, mut dy) = (96, 96);
+        unsafe {
+            let mon = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+            let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        }
+        let mut s = dx as f32 / 96.0;
+        let m = self.monitor;
+        let room = (m.right - m.left) as f32 - 2.0 * SIDE * s;
+        // Too many apps for the screen: everything shrinks to fit.
+        s *= (room / self.slots(s).1).min(1.0);
+        if s != self.s {
+            self.s = s;
+            self.fonts = None;
+            self.apps.iter_mut().for_each(|a| a.icon = None);
+        }
+        (self.base, self.width) = self.slots(s);
+
+        let w = (self.width + 2.0 * SIDE * s).ceil() as i32;
+        let h = ((ABOVE + BAR + MARGIN) * s).ceil() as i32;
+        let x = (m.left + m.right - w) / 2;
+        // Next to a visible Windows taskbar the bar sits above it.
+        let mut bottom = m.bottom;
+        if !taskbar::hidden() {
+            let mut t = RECT::default();
+            if unsafe { GetWindowRect(explorer_tray(), &mut t) }.is_ok() && t.bottom == m.bottom && t.top > m.top {
+                bottom = t.top;
+            }
+        }
+        let win = RECT { left: x, top: bottom - h, right: x + w, bottom };
+        self.left = (w as f32 - self.width) / 2.0;
+        if win != self.win {
+            self.win = win;
+            let _ = unsafe { SetWindowPos(self.view, Some(HWND_TOPMOST), win.left, win.top, w, h, SWP_NOACTIVATE) };
+            // The glass sees the pill at its widest and the tooltips, plus how far the rims bend light.
+            let edge = (SIDE * s * 0.4) as i32;
+            // One picture for good: tall enough for the panels too.
+            self.seen = if self.still { RECT { top: (bottom - (560.0 * s) as i32).max(m.top), bottom, ..m } } else { clip(RECT { left: win.left + edge, right: win.right - edge, ..win }, m) };
+            self.panel.close(); // it was placed for the old layout
+        }
+        self.place_input();
+        self.cover();
+        self.look();
+        self.dirty = true;
+    }
+
+    /// Capture what is behind everything on screen now.
+    fn look(&self) {
+        let Some(gpu) = &self.gpu else { return };
+        let mut r = self.seen;
+        if let Some(strip) = self.strip.rect {
+            r = union(r, strip);
+        }
+        for p in [&self.panel, &self.banner] {
+            if p.owner().is_some() {
+                r = union(r, clip(p.rect(), self.monitor));
+            }
+        }
+        gpu.watch(r);
+    }
+
+    /// Fill the edge below the windows, or stop doing so.
+    fn cover(&mut self) {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = unsafe { GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut info) };
+        let (m, edge) = (info.rcMonitor, info.rcWork.bottom);
+        // Only the edge this bar stands in for the Windows taskbar on.
+        let behind = if self.visible && taskbar::hidden() && edge < m.bottom { apps::cover_bottom(&m, edge) } else { None };
+        let on = behind.is_some();
+        if self.strip.place(on.then_some(RECT { top: edge, ..m }), behind.unwrap_or_default()) {
+            if let Some(g) = &self.gpu {
+                g.extend(on.then_some(edge));
+            }
+            self.look();
+            (self.dirty, self.strip_dirty, self.panel.dirty) = (true, true, true);
+        }
+    }
+
+    /// The strip that takes the mouse: the pill down to the screen edge, plus the grown icons while hovered.
+    fn place_input(&self) {
+        let (side, up) = if self.hover { (CELL * self.s, ICON * GROW * self.s) } else { (0.0, 0.0) };
+        let l = self.win.left + (self.left - side) as i32;
+        let t = self.win.top + (ABOVE * self.s - up) as i32;
+        let _ = unsafe { SetWindowPos(self.input, Some(HWND_TOPMOST), l, t, (self.width + 2.0 * side) as i32, self.win.bottom - t, SWP_NOACTIVATE) };
+    }
+
+    fn refresh(&mut self) {
+        let count = self.apps.len();
+        apps::refresh(&mut self.apps, &mut self.idents);
+        let fg = unsafe { GetForegroundWindow() };
+        if fg != self.input && fg != self.panel.hwnd {
+            self.foreground = fg;
+        }
+        self.flashing.remove(&(fg.0 as isize));
+        let visible = !self.fullscreen(fg);
+        if visible != self.visible {
+            self.visible = visible;
+            self.close_panel();
+            self.banner.close();
+            self.show(visible);
+            toasts::enable(visible);
+        }
+        if self.apps.len() != count {
+            self.layout();
+        }
+        self.cover();
+        self.dirty = true;
+    }
+
+    fn show(&self, on: bool) {
+        let cmd = if on { SW_SHOWNOACTIVATE } else { SW_HIDE };
+        unsafe {
+            let _ = ShowWindow(self.view, cmd);
+            let _ = ShowWindow(self.input, cmd);
+        }
+        if let Some(g) = &self.gpu {
+            g.pause(!on);
+        }
+    }
+
+    fn fullscreen(&self, h: HWND) -> bool {
+        let (mut r, m) = (RECT::default(), self.monitor);
+        unsafe {
+            if !apps::is_app_window(h) || GetWindowRect(h, &mut r).is_err() {
+                return false;
+            }
+            let framed = WINDOW_STYLE(GetWindowLongPtrW(h, GWL_STYLE) as u32).contains(WS_CAPTION);
+            r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom && !(framed && IsZoomed(h).as_bool())
+        }
+    }
+
+    fn set_hover(&mut self, on: bool) {
+        if self.hover != on {
+            self.hover = on;
+            self.last = Instant::now();
+            self.place_input();
+        }
+        if !on {
+            (self.tip, self.hot) = (None, None);
+        }
+        self.dirty = true;
+    }
+
+    fn mouse_move(&mut self, e: &Event) {
+        let mut p = e.point();
+        unsafe {
+            let _ = ClientToScreen(self.input, &mut p);
+            let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.input, dwHoverTime: 0 });
+        }
+        self.point(p);
+    }
+
+    /// Something is dragged to `at`, or away.
+    fn drag(&mut self, at: Option<(POINT, bool)>) {
+        let before = self.drag.and(self.hit());
+        self.drag = at.map(|a| a.1);
+        let Some((p, files)) = at else {
+            let _ = unsafe { KillTimer(Some(self.input), TIMER_SPRING) };
+            drop::set_target(None);
+            return self.set_hover(false);
+        };
+        self.point(p);
+        let now = self.hit();
+        if now != before {
+            let app = now.and_then(|k| if let Kind::App(i) = k { self.apps.get(i) } else { None });
+            drop::set_target(app.filter(|_| files).map(|a| (a.launch.as_str(), a.id.exe.as_str())));
+            self.tip = now.and_then(|k| Some((k, self.label(k)?)));
+            unsafe { SetTimer(Some(self.input), TIMER_SPRING, 450, None) };
+        }
+    }
+
+    /// A drag has rested on an app: bring its window up to drop into. Staying longer goes on to its next window.
+    fn spring(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.input), TIMER_SPRING) };
+        let (Some(_), Some(Kind::App(i))) = (self.drag, self.hit()) else { return };
+        let Some(a) = self.apps.get(i) else { return };
+        if let Some(h) = if a.windows.contains(&self.foreground) { a.windows.last() } else { a.windows.first() } {
+            raise(*h);
+        }
+        if a.windows.len() > 1 {
+            unsafe { SetTimer(Some(self.input), TIMER_SPRING, 1200, None) };
+        }
+    }
+
+    /// The pointer is at `p` on the screen.
+    fn point(&mut self, p: POINT) {
+        self.mouse = ((p.x - self.win.left) as f32, (p.y - self.win.top) as f32);
+        let kind = self.hit();
+        self.set_hover(kind.is_some());
+        let hot = kind.filter(|k| !k.is_icon() && *k != Kind::Sep);
+        if hot != self.hot {
+            (self.hot, self.heat) = (hot, 0.0);
+        }
+        if self.tip.as_ref().map(|t| t.0) != kind {
+            self.tip = kind.and_then(|k| Some((k, self.label(k)?)));
+        }
+        if self.panel.owner().is_some() {
+            self.tip = None;
+        }
+    }
+
+    fn hit(&self) -> Option<Kind> {
+        let x = self.mouse.0 - self.left;
+        let on_pill = x >= 0.0 && x < self.width;
+        self.shown.iter().find(|s| x >= s.x && x < s.x + s.w).map(|s| s.kind).or(on_pill.then_some(Kind::Sep))
+    }
+
+    fn label(&self, k: Kind) -> Option<String> {
+        Some(match k {
+            Kind::App(i) => {
+                let a = self.apps.get(i)?;
+                if self.drag == Some(true) {
+                    return Some(format!("Thả để mở bằng {}", a.name));
+                }
+                a.windows.first().map(|h| apps::title(*h)).filter(|t| !t.is_empty()).unwrap_or(a.name.clone())
+            }
+            Kind::Tray(i) => self.tray.get(i).map(|t| t.0.tip.clone()).filter(|t| !t.is_empty())?,
+            Kind::Chevron => if self.expanded { "Thu gọn khay" } else { "Hiện icon ẩn" }.into(),
+            Kind::Start => "Start".into(),
+            Kind::Status => "Trung tâm điều khiển".into(),
+            Kind::Clock => "Lịch".into(),
+            Kind::Sep => return None,
+        })
+    }
+
+    fn click(&mut self, button: u32) {
+        let double = std::mem::take(&mut self.double);
+        // Any click on the bar closes the open panel; on the panel's own button that is all it does.
+        let open = self.panel.owner();
+        self.close_panel();
+        match (self.hit(), button) {
+            (Some(Kind::Tray(i)), _) => {
+                if let Some((icon, _)) = self.tray.get(i) {
+                    icon.click(button, double && button == WM_LBUTTONUP);
+                }
+            }
+            (Some(Kind::Chevron), WM_LBUTTONUP) => {
+                self.expanded ^= true;
+                self.tip = None;
+                tray::reload_promoted();
+                self.tray_changed();
+            }
+            (Some(Kind::Start), WM_LBUTTONUP) => press(&[VK_LWIN]),
+            (Some(Kind::Start), WM_RBUTTONUP) => press(&[VK_LWIN, VK_X]),
+            (Some(Kind::Status), WM_LBUTTONUP) if open != Some(CONTROL) => self.open(Box::new(Control::new(self.input)), CONTROL),
+            (Some(Kind::Clock), WM_LBUTTONUP) if open != Some(CALENDAR) => self.open(Box::new(Calendar::new()), CALENDAR),
+            (Some(Kind::App(i)), WM_LBUTTONUP) => self.activate(i),
+            (Some(Kind::App(i)), WM_MBUTTONUP) => self.launch(i),
+            (Some(Kind::App(i)), WM_RBUTTONUP) => self.open(Box::new(app_menu(&self.apps[i])), MENU),
+            (_, WM_RBUTTONUP) => self.open(Box::new(bar_menu()), MENU),
+            _ => {}
+        }
+    }
+
+    /// Open a panel above whatever is under the mouse.
+    fn open(&mut self, view: Box<dyn View>, owner: u32) {
+        let Some(gpu) = &self.gpu else { return };
+        let kind = self.hit();
+        let x = match self.shown.iter().find(|s| Some(s.kind) == kind && s.kind != Kind::Sep) {
+            Some(s) => self.left + s.x + s.w / 2.0,
+            None => self.mouse.0,
+        };
+        // Clear of the icons, which stand taller while the mouse is on them.
+        let up = if kind.is_some_and(Kind::is_icon) { ICON * GROW } else { 0.0 };
+        let at = (self.win.left + x as i32, self.win.top + ((ABOVE - up) * self.s) as i32);
+        match self.panel.open(view, owner, gpu, self.monitor, at, self.s) {
+            Ok(()) => {
+                self.look();
+                if self.still {
+                    self.reveal_panel(false);
+                }
+            }
+            Err(_) => self.panel.close(),
+        }
+        self.tip = None;
+        self.dirty = true;
+    }
+
+    /// Show the notifications there are now, in the corner where Windows has them.
+    fn show_toasts(&mut self) {
+        let all = toasts::current();
+        let Some(gpu) = self.gpu.as_ref().filter(|_| self.visible) else { return };
+        if all.is_empty() {
+            self.banner.close();
+            return self.look();
+        }
+        let px = (38.0 * self.s).ceil() as i32;
+        let all = all
+            .into_iter()
+            .map(|t| {
+                let icon = t.launch.as_ref().and_then(|l| apps::shell_icon(&gpu.d2d, &self.wic, l, px));
+                let on_bar = || self.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&t.app)).and_then(|a| a.icon.clone());
+                let icon = icon.or_else(on_bar);
+                (t, icon)
+            })
+            .collect();
+        let view = Toasts::new(all, &self.dw, &self.panel_fonts);
+        let at = (self.monitor.right, self.win.bottom - ((BAR + MARGIN) * self.s) as i32);
+        if self.banner.open(Box::new(view), TOASTS, gpu, self.monitor, at, self.s).is_err() {
+            self.banner.close();
+        }
+        self.look();
+        if self.still {
+            self.reveal_panel(false);
+        }
+    }
+
+    /// `waited`: show it whether or not its backdrop has arrived.
+    fn reveal_panel(&mut self, waited: bool) {
+        let Some(gpu) = &self.gpu else { return };
+        for p in [&mut self.panel, &mut self.banner] {
+            let behind = clip(p.rect(), self.monitor);
+            p.backdrop(gpu, &self.panel_fonts, self.light, &behind);
+            if waited {
+                p.reveal(gpu, &self.panel_fonts, self.light);
+            }
+        }
+    }
+
+    fn close_panel(&mut self) {
+        if self.panel.owner().is_some() {
+            let front = unsafe { GetForegroundWindow() } == self.panel.hwnd;
+            self.panel.close();
+            self.panel_closed(front);
+        }
+    }
+
+    /// Give the focus back to the app it was taken from, and look only behind the bar again.
+    fn panel_closed(&mut self, had_focus: bool) {
+        if had_focus {
+            let _ = unsafe { SetForegroundWindow(self.foreground) };
+        }
+        if let Some(g) = &self.gpu {
+            g.trim();
+        }
+        self.look();
+    }
+
+    fn launch(&mut self, i: usize) {
+        let a = &mut self.apps[i];
+        a.bounce = Some(Instant::now());
+        self.last = Instant::now();
+        open(&a.launch);
+    }
+
+    fn activate(&mut self, i: usize) {
+        let w = &self.apps[i].windows;
+        let front = w.contains(&self.foreground) && !unsafe { IsIconic(self.foreground) }.as_bool();
+        match (w.as_slice(), front) {
+            ([], _) => self.launch(i),
+            ([one], true) => {
+                let _ = unsafe { ShowWindowAsync(*one, SW_MINIMIZE) };
+            }
+            // Windows are front-most first, so taking the last one walks through all of them.
+            ([.., last], true) => raise(*last),
+            ([first, ..], false) => raise(*first),
+        }
+    }
+
+    fn act(&mut self, a: Action) {
+        let find = |id: &Ident| self.apps.iter().position(|a| a.id == *id);
+        match a {
+            Action::Launch(id) => {
+                if let Some(i) = find(&id) {
+                    self.launch(i);
+                }
+            }
+            Action::TogglePin(id) => {
+                if let Some(i) = find(&id) {
+                    self.apps[i].pinned ^= true;
+                    if let Err(e) = apps::save_pins(&self.apps) {
+                        warn(format!("Không lưu được danh sách ghim: {e}"));
+                    }
+                    self.refresh();
+                }
+            }
+            Action::CloseWindows(id) => {
+                for h in find(&id).map(|i| &self.apps[i].windows).into_iter().flatten() {
+                    let _ = unsafe { PostMessageW(Some(*h), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                }
+            }
+            Action::Raise(h) => raise(h),
+            Action::TaskManager => open("taskmgr.exe"),
+            Action::ToggleWindowsTaskbar => {
+                taskbar::set_hidden(!taskbar::hidden());
+                self.layout();
+            }
+            Action::ToggleAutostart => {
+                let done = if autostart::enabled() { autostart::disable() } else { std::env::current_exe().map_err(Error::from).and_then(|exe| autostart::enable(&exe)) };
+                if let Err(e) = done {
+                    warn(format!("Không đổi được mục khởi động cùng Windows: {e}"));
+                }
+            }
+            Action::Press(keys) => press(keys),
+            Action::Open(target) => open(target),
+            Action::Quit => unsafe { PostQuitMessage(0) },
+        }
+    }
+
+    pub fn handle(&mut self, e: Event) {
+        if e.hwnd == self.panel.hwnd {
+            return self.handle_panel(&e);
+        }
+        if e.hwnd == self.banner.hwnd {
+            if e.msg == WM_TIMER {
+                return self.reveal_panel(true);
+            }
+            self.banner.handle(&e); // its clicks go to the original notification
+            return;
+        }
+        match e.msg {
+            WM_BACKDROP => {
+                (self.dirty, self.strip_dirty) = (true, true);
+                self.reveal_panel(false);
+                // A window maximized or moved away changes the picture, and nothing else tells.
+                if !std::mem::replace(&mut self.cover_due, true) {
+                    unsafe { SetTimer(Some(self.input), TIMER_COVER, 120, None) };
+                }
+            }
+            WM_TIMER if e.w.0 == TIMER_COVER => {
+                let _ = unsafe { KillTimer(Some(self.input), TIMER_COVER) };
+                self.cover_due = false;
+                self.cover();
+            }
+            WM_DRAG => self.drag((e.w.0 > 0).then(|| (e.point(), e.w.0 == 2))),
+            WM_TIMER if e.w.0 == TIMER_SPRING => self.spring(),
+            WM_TOASTS => self.show_toasts(),
+            WM_TRAY => self.tray_changed(),
+            WM_CONTROLS => self.panel.dirty = true,
+            WM_UPDATE => (self.dirty, self.panel.dirty) = (true, true),
+            WM_LBUTTONDBLCLK => self.double = true,
+            WM_MOUSEMOVE => self.mouse_move(&e),
+            WM_MOUSELEAVE => self.set_hover(false),
+            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => self.click(e.msg),
+            WM_HOTKEY | WM_CLOSE => unsafe { PostQuitMessage(0) },
+            WM_TIMER if e.w.0 == TIMER_REFRESH => {
+                let _ = unsafe { KillTimer(Some(self.input), TIMER_REFRESH) };
+                self.refresh();
+            }
+            WM_TIMER | WM_POWERBROADCAST => {
+                arm_minute(self.input);
+                (self.dirty, self.panel.dirty) = (true, true);
+            }
+            WM_SETTINGCHANGE => {
+                self.light = light_theme();
+                self.layout();
+            }
+            WM_DISPLAYCHANGE | WM_DPICHANGED => self.rebuild(),
+            m if m == window::taskbar_created() => {
+                taskbar::watch();
+                taskbar::set_hidden(taskbar::hidden());
+                self.layout();
+            }
+            m if m == window::shell_hook() => {
+                const REDRAW: usize = 6;
+                const FLASH: usize = 0x8006;
+                match e.w.0 {
+                    REDRAW => return,
+                    FLASH => drop(self.flashing.insert(e.l.0)),
+                    _ => {}
+                }
+                // Opening one window sends several of these: handle them together.
+                unsafe { SetTimer(Some(self.input), TIMER_REFRESH, 60, None) };
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_panel(&mut self, e: &Event) {
+        if self.panel.owner().is_none() {
+            return;
+        }
+        match e.msg {
+            WM_TIMER => return self.reveal_panel(true),
+            WM_CLOSE => return self.close_panel(),
+            _ => {}
+        }
+        let front = unsafe { GetForegroundWindow() } == self.panel.hwnd;
+        let action = self.panel.handle(e);
+        if self.panel.owner().is_none() {
+            self.panel_closed(front);
+        }
+        if let Some(a) = action {
+            self.act(a);
+        }
+    }
+
+    /// The display or the GPU went away. Retried by the next event if it is not back yet.
+    fn rebuild(&mut self) {
+        if let Err(e) = self.display_changed() {
+            eprintln!("display: {e}");
+        }
+    }
+
+    pub fn frame(&mut self) {
+        // Several windows in one frame: only the last one waits for the monitor.
+        let panel = self.panel.dirty && self.panel.visible();
+        if std::mem::take(&mut self.strip_dirty)
+            && let Some(gpu) = &self.gpu
+            && let Err(e) = self.strip.paint(gpu, self.s, self.light)
+        {
+            return self.lost(e);
+        }
+        if (self.dirty || self.animating()) && self.visible {
+            self.draw(!panel);
+        }
+        self.dirty = false;
+        if panel {
+            let Some(gpu) = &self.gpu else { return };
+            if let Err(e) = self.panel.paint(gpu, &self.panel_fonts, self.light) {
+                return self.lost(e);
+            }
+        }
+        if self.banner.dirty && self.banner.visible() {
+            let Some(gpu) = &self.gpu else { return };
+            if let Err(e) = self.banner.paint(gpu, &self.panel_fonts, self.light) {
+                self.lost(e);
+            }
+        }
+    }
+
+    /// The GPU was reset or removed: everything on it is rebuilt by the next frame.
+    fn lost(&mut self, e: Error) {
+        eprintln!("render: {e}");
+        self.panel.close();
+        self.banner.close();
+        self.strip.hide();
+        (self.surface, self.gpu) = (None, None);
+        self.drop_bitmaps();
+        self.dirty = true;
+    }
+
+    fn draw(&mut self, wait: bool) {
+        if self.gpu.is_none() {
+            self.rebuild();
+        }
+        let now = Instant::now();
+        let dt = (now - self.last).as_secs_f32().min(0.05);
+        self.last = now;
+        self.amount = ease(self.amount, self.wave(), dt, 0.07);
+        self.heat = ease(self.heat, self.hot.is_some() as u8 as f32, dt, 0.05);
+        for a in &mut self.apps {
+            a.bounce = a.bounce.filter(|b| b.elapsed().as_secs_f32() < 2.5);
+        }
+
+        let s = self.s;
+        let (shown, l, r) = magnify(&self.base, self.width, self.mouse.0 - self.left, self.amount, s);
+        self.shown = shown;
+        if self.fonts.is_none() {
+            self.fonts = Fonts::new(&self.dw, s).ok();
+        }
+        let Some(mut surface) = self.surface.take() else { return };
+        let (Some(gpu), Some(fonts)) = (&self.gpu, &self.fonts) else { return };
+        for a in self.apps.iter_mut().filter(|a| a.icon.is_none()) {
+            a.icon = apps::load_icon(&gpu.d2d, &self.wic, a, (ICON * (1.0 + GROW) * s).ceil() as i32);
+        }
+        for (i, b) in self.tray.iter_mut().filter(|t| t.1.is_none()) {
+            *b = i.image.as_ref().and_then(|i| gpu.bitmap(i.w, i.h, &i.px).ok()?.cast().ok());
+        }
+
+        let (l, r) = (self.left + l, self.left + r);
+        let glass = Glass {
+            pill: [(l + r) / 2.0, (ABOVE + BAR / 2.0) * s, (r - l) / 2.0, BAR / 2.0 * s],
+            opt: [17.0 * s, s, 0.0, 1.0],
+            tint: if self.light { [0.96, 0.97, 1.0, 0.45] } else { [0.07, 0.08, 0.10, 0.42] },
+            cur: [self.mouse.0, self.mouse.1, if self.hover { self.amount.max(self.heat) } else { self.amount }, 0.0],
+            ..Default::default()
+        };
+        let tip = self.tip_rect().map(|r| Glass {
+            pill: [(r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, (r.right - r.left) / 2.0, (r.bottom - r.top) / 2.0],
+            opt: [(r.bottom - r.top) / 2.0, s * 0.7, 0.0, 1.3],
+            tint: [glass.tint[0], glass.tint[1], glass.tint[2], 0.55],
+            ..Default::default()
+        });
+        let size = ((self.win.right - self.win.left) as u32, (self.win.bottom - self.win.top) as u32);
+        let done = gpu.render(&mut surface, size, (self.win.left, self.win.top), &[&[glass][..], tip.as_slice()].concat(), wait, |c, brush| {
+            self.paint(&Ui { c, brush, fonts, light: self.light, hover: None, hits: vec![] });
+        });
+        self.surface = Some(surface);
+        if let Err(e) = done {
+            self.lost(e);
+        }
+    }
+}
+
+fn app_menu(a: &App) -> Menu {
+    let mut rows = vec![];
+    // Too many windows would run off the screen; clicking the icon still walks through all of them.
+    for h in a.windows.iter().take(10) {
+        rows.push(Item::Row("\u{E737}", apps::title(*h), Action::Raise(*h)));
+    }
+    if !a.windows.is_empty() {
+        rows.push(Item::Line);
+    }
+    rows.push(Item::Row("\u{E710}", "Mở cửa sổ mới".into(), Action::Launch(a.id.clone())));
+    let (glyph, text) = if a.pinned { ("\u{E77A}", "Bỏ ghim") } else { ("\u{E718}", "Ghim vào thanh") };
+    rows.push(Item::Row(glyph, text.into(), Action::TogglePin(a.id.clone())));
+    if !a.windows.is_empty() {
+        let text = if a.windows.len() > 1 { "Đóng tất cả cửa sổ" } else { "Đóng" };
+        rows.push(Item::Row("\u{E711}", text.into(), Action::CloseWindows(a.id.clone())));
+    }
+    Menu(rows)
+}
+
+fn bar_menu() -> Menu {
+    let taskbar = if taskbar::hidden() { "Hiện taskbar Windows" } else { "Ẩn taskbar Windows" };
+    let check = if autostart::enabled() { "\u{E73D}" } else { "\u{E739}" };
+    Menu(vec![
+        Item::Row("\u{E9D9}", "Task Manager".into(), Action::TaskManager),
+        Item::Row("\u{E713}", "Cài đặt Windows".into(), Action::Open("ms-settings:")),
+        Item::Line,
+        Item::Row("\u{E90E}", taskbar.into(), Action::ToggleWindowsTaskbar),
+        Item::Row(check, "Khởi động cùng Windows".into(), Action::ToggleAutostart),
+        Item::Update,
+        Item::Line,
+        Item::Row("\u{E7E8}", "Thoát (Ctrl+Alt+Shift+R)".into(), Action::Quit),
+    ])
+}
+
+fn raise(h: HWND) {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        }
+        if !SetForegroundWindow(h).as_bool() || GetForegroundWindow() != h {
+            // Not allowed to give it the focus, as in the middle of a drag from another app: at least show it.
+            let topmost = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            for after in [HWND_TOPMOST, HWND_NOTOPMOST].into_iter().take(if topmost { 1 } else { 2 }) {
+                let _ = SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            }
+        }
+    }
+}
+
+fn arm_minute(h: HWND) {
+    let t = unsafe { GetLocalTime() };
+    let ms = 60_000 - t.wSecond as u32 * 1000 - t.wMilliseconds as u32 + 20;
+    unsafe { SetTimer(Some(h), TIMER_MINUTE, ms, None) };
+}

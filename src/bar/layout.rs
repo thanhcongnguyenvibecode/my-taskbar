@@ -1,0 +1,125 @@
+//! Where things are on the bar. Pure arithmetic, no drawing and no Windows calls.
+
+// Sizes in dip. Bar + margin fit the 48 dip the Windows taskbar already reserves.
+pub const BAR: f32 = 44.0;
+pub const MARGIN: f32 = 3.0;
+pub const ICON: f32 = 30.0;
+pub const CELL: f32 = 38.0;
+const PAD: f32 = 8.0;
+const SEP: f32 = 13.0;
+const STATUS: f32 = 52.0;
+const CLOCK: f32 = 78.0;
+const CHEVRON: f32 = 28.0;
+const TRAY_CELL: f32 = 28.0;
+pub const TRAY_ICON: f32 = 16.0;
+/// Hovered app icons grow this much, and so do their neighbours, less and less, up to `REACH` away.
+pub const GROW: f32 = 0.6;
+const REACH: f32 = CELL * 2.4;
+/// Room around the pill for the shadow, the widened pill and tooltips.
+pub const SIDE: f32 = 90.0;
+pub const ABOVE: f32 = 56.0;
+/// Top and height of a tooltip.
+pub const TIP: (f32, f32) = (9.0, 25.0);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Start,
+    App(usize),
+    Sep,
+    /// Shows or hides the tray icons Windows keeps in its overflow.
+    Chevron,
+    Tray(usize),
+    Status,
+    Clock,
+}
+
+impl Kind {
+    /// Dock icons grow in a wave; the small buttons on the right light up on their own instead.
+    pub fn is_icon(self) -> bool {
+        matches!(self, Kind::Start | Kind::App(_))
+    }
+}
+
+/// A slot of the bar, x and width in px from the pill's left edge.
+#[derive(Clone, Copy, Debug)]
+pub struct Slot {
+    pub kind: Kind,
+    pub x: f32,
+    pub w: f32,
+}
+
+/// The bar at rest, and its width.
+pub fn slots(apps: usize, chevron: bool, tray: usize, s: f32) -> (Vec<Slot>, f32) {
+    let mut x = PAD * s;
+    let mut out = vec![];
+    let icons = std::iter::once(Kind::Start).chain((0..apps).map(Kind::App)).map(|k| (k, CELL));
+    let tray = chevron.then_some((Kind::Chevron, CHEVRON)).into_iter().chain((0..tray).map(|i| (Kind::Tray(i), TRAY_CELL)));
+    for (kind, w) in icons.chain([(Kind::Sep, SEP)]).chain(tray).chain([(Kind::Status, STATUS), (Kind::Clock, CLOCK)]) {
+        out.push(Slot { kind, x, w: w * s });
+        x += w * s;
+    }
+    (out, x + PAD * s)
+}
+
+/// Dock magnification: icons near `cursor` widen while the point under the cursor stays put.
+/// Returns the new slots, relative to the resting pill's left edge, and the new left and right edges.
+pub fn magnify(base: &[Slot], width: f32, cursor: f32, amount: f32, s: f32) -> (Vec<Slot>, f32, f32) {
+    let grow = |b: &Slot| {
+        if !b.kind.is_icon() {
+            return 0.0;
+        }
+        let d = ((b.x + b.w / 2.0 - cursor).abs() / (REACH * s)).min(1.0);
+        b.w * GROW * amount * (1.0 + (d * std::f32::consts::PI).cos()) / 2.0
+    };
+    let left = -base.iter().map(|b| grow(b) * ((cursor - b.x) / b.w).clamp(0.0, 1.0)).sum::<f32>();
+    let mut added = left;
+    let out = base
+        .iter()
+        .map(|b| {
+            let slot = Slot { x: b.x + added, w: b.w + grow(b), ..*b };
+            added += grow(b);
+            slot
+        })
+        .collect();
+    (out, left, width + added)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn magnify_keeps_the_point_under_the_cursor() {
+        let (base, width) = slots(6, true, 3, 1.5);
+        for cursor in [0.0, 40.0, 171.3, 300.0, width] {
+            let (out, l, r) = magnify(&base, width, cursor, 1.0, 1.5);
+            assert!(l <= 0.0 && r >= width);
+            for (b, o) in base.iter().zip(&out) {
+                if cursor >= b.x && cursor < b.x + b.w {
+                    let (was, now) = ((cursor - b.x) / b.w, (cursor - o.x) / o.w);
+                    assert!((was - now).abs() < 1e-3, "{:?} {was} {now}", b.kind);
+                }
+            }
+            assert!(out.windows(2).all(|p| (p[0].x + p[0].w - p[1].x).abs() < 0.01), "no gaps");
+        }
+    }
+
+    #[test]
+    fn small_buttons_stay_put_while_icons_shrink_back() {
+        let (base, width) = slots(6, true, 2, 1.0);
+        let chevron = base.iter().find(|b| b.kind == Kind::Chevron).unwrap();
+        for amount in [1.0, 0.5, 0.0] {
+            let (out, ..) = magnify(&base, width, chevron.x + 10.0, amount, 1.0);
+            let now = out.iter().find(|b| b.kind == Kind::Chevron).unwrap();
+            assert!((now.x - chevron.x).abs() < 0.01 && now.w == chevron.w);
+        }
+    }
+
+    #[test]
+    fn at_rest_nothing_moves() {
+        let (base, width) = slots(3, false, 0, 1.0);
+        let (out, l, r) = magnify(&base, width, 50.0, 0.0, 1.0);
+        assert_eq!((l, r), (0.0, width));
+        assert!(base.iter().zip(&out).all(|(a, b)| a.x == b.x && a.w == b.w));
+    }
+}

@@ -1,0 +1,114 @@
+# My Taskbar – hướng dẫn cho phiên làm việc mới
+
+Taskbar liquid glass kiểu macOS cho Windows, viết bằng Rust, thay thế taskbar Windows. Cách dùng và cách phát hành nằm ở
+[README.md](README.md); tệp này ghi những điều không nhìn thấy ngay trong mã: ràng buộc, lý do thiết kế, bẫy đã gặp, cách kiểm tra.
+
+## Yêu cầu của người dùng
+
+- Trả lời bằng **tiếng Việt**. Chữ trên giao diện cũng là tiếng Việt; chú thích trong mã là tiếng Anh.
+- **RAM < 100 MB** là giới hạn cứng, nhẹ hơn Lucent. `scripts\measure.ps1` đo RAM riêng (private) của thanh và tiến trình canh giữ.
+- Mọi thứ hiện ra phải cùng phong cách kính của thanh; không dùng giao diện gốc của Windows nếu tránh được.
+- Kiến trúc rõ ràng, dễ mở rộng; ít mã, ít thư viện (chỉ các crate `windows*`, thêm `winresource` lúc build).
+- Không để người dùng rơi vào cảnh không có taskbar nào.
+
+## Trạng thái (22/12/2026, bản 1.2.0)
+
+Đã xong: thanh, khay hệ thống, lịch, trung tâm điều khiển, menu, thông báo kính, kéo thả tệp, dải lấp dưới cửa sổ lớn, cài đặt / gỡ,
+cập nhật OTA. Bộ cài: `dist\MyTaskbar-Setup.exe`.
+
+Trên máy người dùng: thanh chạy từ `target\release\my-taskbar.exe` (chưa cài bằng bộ cài), và khóa Run `My Taskbar` trỏ tới đúng tệp đó.
+
+**Chưa làm / chờ người dùng quyết định**
+- Git chỉ có trên máy (nhánh `main`, mốc `v1.2.0`), chưa có remote. Kho GitHub `thanhcongnguyenvibecode/my-taskbar` ghi trong `Cargo.toml` **chưa được tạo**, nên OTA chưa có gì để tải.
+  Đã hỏi về việc tạo kho công khai và phát hành, người dùng chưa trả lời. Không tự đăng.
+- Bộ cài chưa ký số (SmartScreen cảnh báo). OTA chỉ dựa vào HTTPS và SHA-256 do GitHub công bố.
+
+**Chưa kiểm chứng**
+- Thông báo Zalo với tin nhắn thật (mới thử bằng cửa sổ giả lập). Người dùng được nhờ xem giúp tên và nội dung có đúng không.
+- Kéo tệp thật vào Illustrator (mới xác nhận Illustrator 2022 nhận tệp ảnh).
+- Bấm các công tắc Wi-Fi, Bluetooth, máy bay, phát Wi-Fi: mới xác nhận đọc đúng trạng thái. **Đừng tự bấm khi thử, sẽ mất mạng.**
+- PC không có pin thật và "Mạng dây"; theme sáng với giao diện mới; dải lấp với hai cửa sổ cạnh nhau.
+- Windows 10, máy khác, màn hình ngoài, đổi độ phân giải, sleep / resume, Explorer khởi động lại, tự chạy sau khi đăng nhập thật.
+
+**Giới hạn đã biết**
+- Chỉ có trên màn hình chính. Tiết kiệm pin, VPN, chiếu, truyền... chỉ mở trang hoặc bảng của Windows.
+- Thông báo: ảnh đại diện thay bằng icon ứng dụng; chưa gõ trả lời được. App tự vẽ thông báo phải thêm vào `SELF_DRAWN`.
+- Máy bay và ánh sáng đêm dùng cơ chế Windows không công bố (`system/switches.rs`), có thể hỏng ở bản Windows sau.
+
+## Kiến trúc
+
+Một luồng chính giữ toàn bộ trạng thái trong `Bar`. `wndproc` (`window.rs`) chỉ xếp sự kiện vào hàng đợi; vòng lặp trong `main.rs` lấy ra và
+gọi `Bar::handle`, rồi `Bar::frame` nếu có gì cần vẽ. Không có gì chuyển động thì ngủ trong `GetMessage`. Việc chậm nằm ở luồng khác và báo về bằng
+`PostMessage` tới cửa sổ `input`:
+
+| Tin nhắn | Từ | Nghĩa |
+|---|---|---|
+| `WM_BACKDROP` (APP+1) | `render/capture.rs` | Nền phía sau đã đổi |
+| `WM_TRAY` (+2) | `system/tray.rs` | Icon khay đổi |
+| `WM_CONTROLS` (+3) | `system/controls.rs` | Âm lượng, sóng... đổi (luồng chỉ sống khi bảng mở) |
+| `WM_UPDATE` (+4) | `update.rs` | Trạng thái cập nhật đổi |
+| `WM_DRAG` (+5) | `system/drop.rs` | Đang kéo gì đó trên thanh |
+| `WM_TOASTS` (+6) | `system/toasts.rs` | Danh sách thông báo đổi |
+
+Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (lịch / điều khiển / menu,
+nhận tiêu điểm), `banner` (thông báo, không lấy tiêu điểm), `strip` (dải lấp đáy màn hình, nằm ngay sau cửa sổ lớn).
+
+Tiến trình thứ hai, `my-taskbar.exe --guard <pid>`, chờ thanh kết thúc theo bất kỳ cách nào rồi hiện lại taskbar Windows và thông báo gốc.
+
+Muốn thêm: bảng mới → một `View` trong `src/panel/`; việc mới cho menu → một `Action`; nút trong trung tâm điều khiển → `ROUNDS` trong `panel/control.rs`,
+và nếu bật tắt được thì thêm `Command` + `State` trong `system/controls.rs`.
+
+## Bẫy đã gặp, đừng làm lại
+
+**Đồ họa**
+- Luồng chụp nền phải có **thiết bị D3D riêng**. Dùng chung thì `AcquireNextFrame` và `Map` khóa luồng vẽ tới 435 ms (lịch bị khựng).
+- Hai thiết bị đó phải tạo với `PREVENT_INTERNAL_THREADING_OPTIMIZATIONS`; thiếu cờ này driver Intel ngốn thêm khoảng 20 MB mỗi thiết bị, vượt 100 MB.
+- Bề mặt của bảng tạo lúc mở, bỏ lúc đóng, rồi gọi `trim` / `release_unused`; nếu không bộ nhớ không được trả.
+- Mỗi lần thanh vẽ, vùng đó lại bị báo "đã đổi". `capture.rs` so ảnh thu nhỏ để không tự vẽ lại mãi. Khung đầu tiên của duplication có thể rỗng (`LastPresentTime == 0`).
+- Các cửa sổ của thanh bị loại khỏi ảnh chụp (`WDA_EXCLUDEFROMCAPTURE`) nên **không hiện trong ảnh chụp màn hình**; muốn chụp phải chạy `--still`.
+- Icon từ shell là alpha thường, phải đổi sang premultiplied, nếu không viền bị răng cưa.
+- Shader được biên dịch trong `build.rs`; lúc chạy không nạp `d3dcompiler`.
+
+**Windows**
+- Tiến trình canh giữ phải là con của Explorer (`spawn_under_explorer`), nếu không đóng terminal sẽ giết cả hai và mất taskbar.
+- Khi thoát gọi `TerminateProcess`: giải phóng đối tượng GPU từng mất vài giây.
+- Cửa sổ thông báo của Windows luôn "visible", chỉ bị cloak: phải nghe `EVENT_OBJECT_UNCLOAKED`. `EnumWindows` không liệt kê nó, dùng `FindWindowExW`.
+- Zalo trên PC **không** dùng thông báo Windows mà tự vẽ cửa sổ 354x82 (Electron), nội dung chỉ đọc được khi đang hiện.
+- Thông báo gốc chỉ được làm trong suốt, vẫn là bản chính: bấm trên bản kính sẽ được chuyển sang nó. Không đọc được chữ
+  trong 1,2 giây (`toasts.rs`) thì trả lại bản gốc: app vừa khởi động có thể trả lời chậm hơn mốc đó ở lần đầu.
+- Thả tệp luôn trả về COPY hoặc LINK, không bao giờ MOVE: MOVE khiến nguồn xóa tệp gốc.
+- Mục `shell:AppsFolder` không nhận thả tệp; `drop.rs` có đường dự phòng qua exe và `ActivateForFile`.
+- Trong lúc kéo, Windows có thể không cho đổi tiêu điểm; `raise` khi đó đưa cửa sổ lên trên bằng topmost rồi bỏ topmost.
+
+**Khi làm việc trong phiên trợ lý**
+- Ghi vào HKCU hoặc AppData từ shell của phiên có thể chỉ vào **bản sao riêng của ứng dụng Claude**. Cần registry thật thì dùng tab Terminal của người dùng.
+- Bật thanh cho người dùng bằng `explorer.exe "D:\Code\My Taskbar\target\release\my-taskbar.exe"`, đừng chạy từ shell.
+- Thanh đang chạy sẽ khóa `target\release\my-taskbar.exe`: tắt nó trước khi build bản release, và **bật lại khi xong**.
+- Chỉ có một bản chạy cùng lúc (mutex); bản thứ hai tự thoát.
+
+## Xây dựng và kiểm tra
+
+```powershell
+cargo test                  # kiểm tra phần tính toán
+scripts\release.ps1         # test + build + dist\MyTaskbar-Setup.exe (tắt thanh trước)
+scripts\measure.ps1         # RAM / CPU của thanh đang chạy
+scripts\test\build-dev.ps1  # bản thử target\dev, cần cho các script dưới
+```
+
+Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoProfile -ExecutionPolicy Bypass -File <tệp>`.
+
+| `scripts\test\` | Kiểm tra gì |
+|---|---|
+| `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |
+| `notify.ps1` | Thông báo Windows, thông báo app tự vẽ, trả lại bản gốc khi thanh bị giết |
+| `drag.ps1` | Kéo thả thật. **Chiếm chuột** khoảng 15 giây: chỉ chạy khi người dùng không dùng máy (`idle.ps1` cho biết số ms từ lần chạm chuột / phím cuối) |
+| `memory.ps1` | RAM khi mở / đóng bảng 60 lần (thanh phải đang chạy) |
+| `lifecycle.ps1` | Cài, từ chối bản cập nhật bị sửa, cập nhật, đo, gỡ, trả lại khóa Run. Cần `build-dev.ps1 -Ota`, `release.ps1`, Python và chạy trong Terminal thật |
+
+Kết quả nằm ở `target\test\`. Các script viết cho màn hình 2560x1600 ở 150 % và một icon khay hiện sẵn; vị trí bấm tính từ mép phải của thanh.
+`drag.ps1 -Slot n` chọn icon của ứng dụng thử nếu ảnh `drag.png` cho thấy nó ngắm lệch.
+Chúng tắt thanh đang chạy: nhớ bật lại.
+
+Số đo gần nhất (22/12/2026, Intel UHD, 165 Hz): RAM riêng 54–84 MB, tính cả DLL dùng chung tới khoảng 124 MB; CPU 0,2–1,2 % một nhân khi nền đứng yên, tới khoảng 15 % khi có
+nội dung chuyển động ngay sau thanh (kính phải vẽ lại);
+chuyển tháng khoảng 165 khung/giây.

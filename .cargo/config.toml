@@ -1,0 +1,3 @@
+# The C runtime goes into the exe, so it starts on PCs without the Visual C++ redistributable.
+[build]
+rustflags = ["-C", "target-feature=+crt-static"]

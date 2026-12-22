@@ -1,0 +1,38 @@
+//! Everything that talks to Windows, free of drawing: apps, tray icons, the Windows taskbar, device controls, start-up.
+
+pub mod apps;
+pub mod autostart;
+pub mod controls;
+pub mod drop;
+pub mod switches;
+pub mod taskbar;
+pub mod toasts;
+pub mod tray;
+
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+/// Press a key combination.
+pub fn press(keys: &[VIRTUAL_KEY]) {
+    let key = |k: &VIRTUAL_KEY, up| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: *k, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } },
+    };
+    let all: Vec<INPUT> = keys.iter().map(|k| key(k, false)).chain(keys.iter().rev().map(|k| key(k, true))).collect();
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
+}
+
+/// Open a file, program or URI the way Explorer does, without waiting for it: on a struggling PC this can take long.
+pub fn open(target: &str) {
+    let target = HSTRING::from(target);
+    std::thread::spawn(move || unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        ShellExecuteW(None, None, &target, None, None, SW_SHOWNORMAL);
+    });
+}
+
+pub fn warn(text: String) {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("My Taskbar"), MB_ICONWARNING | MB_SETFOREGROUND) };
+}
