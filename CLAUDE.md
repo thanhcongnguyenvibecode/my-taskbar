@@ -19,8 +19,8 @@ cập nhật OTA. Bộ cài: `dist\MyTaskbar-Setup.exe`.
 Trên máy người dùng: thanh chạy từ `target\release\my-taskbar.exe` (chưa cài bằng bộ cài), và khóa Run `My Taskbar` trỏ tới đúng tệp đó.
 
 **Chưa làm / chờ người dùng quyết định**
-- Kho GitHub `thanhcongnguyenvibecode/my-taskbar` đang **riêng tư** và chưa có bản phát hành nào, nên OTA chưa có gì để tải (OTA cần kho công khai).
-  Chuyển công khai và phát hành là việc người dùng quyết định. Không tự làm.
+- Kho GitHub `thanhcongnguyenvibecode/my-taskbar` **công khai** (từ 23/12/2026), chưa có bản phát hành nào nên OTA chưa có gì để tải.
+  Phát hành là việc người dùng quyết định. Không tự làm.
 - Bộ cài chưa ký số (SmartScreen cảnh báo). OTA chỉ dựa vào HTTPS và SHA-256 do GitHub công bố.
 
 **Chưa kiểm chứng**
