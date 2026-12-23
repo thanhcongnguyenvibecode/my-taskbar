@@ -384,7 +384,15 @@ impl Gpu {
             if let Some(rtv) = &to.rtv {
                 c.ClearRenderTargetView(rtv, &[0.0; 4]);
             }
-            self.pass(&to.rtv, size, &self.genie);
+            self.pictures(to, size, all);
+            to.swap.Present(0, DXGI_PRESENT(0)).ok()
+        }
+    }
+
+    fn pictures(&self, to: &Surface, size: (u32, u32), all: &[(&Picture, Glass)]) {
+        let c = &self.ctx;
+        self.pass(&to.rtv, size, &self.genie);
+        unsafe {
             c.OMSetBlendState(&self.blend, None, u32::MAX);
             for (p, g) in all {
                 c.PSSetShaderResources(0, Some(&[Some(p.0.clone())]));
@@ -393,7 +401,6 @@ impl Gpu {
             }
             c.OMSetBlendState(None, None, u32::MAX);
             c.PSSetShaderResources(0, Some(&[None]));
-            to.swap.Present(0, DXGI_PRESENT(0)).ok()
         }
     }
 
@@ -438,9 +445,9 @@ impl Gpu {
         }
     }
 
-    /// One frame: the pieces of glass, then whatever `draw` adds with Direct2D. `origin` is the window's screen
+    /// One frame: the pieces of glass, the pictures flying over them, then whatever `draw` adds with Direct2D. `origin` is the window's screen
     /// position. `wait` for the monitor, or leave that to the next window drawn in the same frame.
-    pub fn render(&self, to: &mut Surface, size: (u32, u32), origin: (i32, i32), glass: &[Glass], wait: bool, draw: impl FnOnce(&ID2D1DeviceContext, &ID2D1SolidColorBrush)) -> Result<()> {
+    pub fn render(&self, to: &mut Surface, size: (u32, u32), origin: (i32, i32), glass: &[Glass], over: &[(&Picture, Glass)], wait: bool, draw: impl FnOnce(&ID2D1DeviceContext, &ID2D1SolidColorBrush)) -> Result<()> {
         unsafe {
             self.fit(to, size)?;
             self.shared.posted.store(false, SeqCst);
@@ -462,6 +469,9 @@ impl Gpu {
             }
             c.OMSetBlendState(None, None, u32::MAX);
             c.PSSetShaderResources(0, Some(&[None]));
+            if !over.is_empty() {
+                self.pictures(to, size, over);
+            }
 
             if let Some(t) = &to.target {
                 self.d2d.SetTarget(t);

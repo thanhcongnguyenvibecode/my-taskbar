@@ -153,7 +153,7 @@ impl Bar {
                 panel,
                 banner,
                 strip,
-                flights: Flights::new(input)?,
+                flights: Flights::new(view, input)?,
                 strip_dirty: false,
                 cover_due: false,
                 still,
@@ -344,7 +344,8 @@ impl Bar {
     fn look(&self) {
         let Some(gpu) = &self.gpu else { return };
         let mut r = self.seen;
-        if let Some(strip) = self.strip.rect {
+        // As wide as the screen and as tall as a panel would be some 30 MB: below an open one the strip keeps its picture.
+        if let Some(strip) = self.strip.rect.filter(|_| self.panel.owner().is_none()) {
             r = union(r, strip);
         }
         for p in [&self.panel, &self.banner] {
@@ -361,7 +362,8 @@ impl Bar {
         let _ = unsafe { GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut info) };
         let (m, edge) = (info.rcMonitor, info.rcWork.bottom);
         // Only the edge this bar stands in for the Windows taskbar on.
-        let behind = if self.visible && taskbar::hidden() && edge < m.bottom { apps::cover_bottom(&m, edge) } else { None };
+        self.flights.ground = (self.visible && taskbar::hidden() && edge < m.bottom).then_some(RECT { top: edge, ..m });
+        let behind = self.flights.ground.and_then(|_| apps::cover_bottom(&m, edge));
         let on = behind.is_some();
         if self.strip.place(on.then_some(RECT { top: edge, ..m }), behind.unwrap_or_default()) {
             if let Some(g) = &self.gpu {
@@ -815,16 +817,19 @@ impl Bar {
     }
 
     pub fn frame(&mut self) {
+        if self.flights.at_window() {
+            self.cover();
+        }
         if self.flights.active()
             && let Some(gpu) = &self.gpu
         {
-            self.flights.step(gpu).into_iter().for_each(raise);
+            self.flights.step(gpu, self.strip.ready()).into_iter().for_each(raise);
         }
         // Several windows in one frame: only the last one waits for the monitor.
         let panel = self.panel.dirty && self.panel.visible();
         if std::mem::take(&mut self.strip_dirty)
             && let Some(gpu) = &self.gpu
-            && let Err(e) = self.strip.paint(gpu, self.s, self.light)
+            && let Err(e) = self.strip.paint(gpu, self.s, self.light, !self.flights.active())
         {
             return self.lost(e);
         }
@@ -918,7 +923,8 @@ impl Bar {
             ..Default::default()
         });
         let size = ((self.win.right - self.win.left) as u32, (self.win.bottom - self.win.top) as u32);
-        let done = gpu.render(&mut surface, size, (self.win.left, self.win.top), &[&[glass][..], tip.as_slice()].concat(), wait, |c, brush| {
+        let over = self.flights.pictures((self.win.left, self.win.top), 1.0, Some(self.win.top + (ABOVE * s) as i32));
+        let done = gpu.render(&mut surface, size, (self.win.left, self.win.top), &[&[glass][..], tip.as_slice()].concat(), &over, wait, |c, brush| {
             self.paint(&Ui { c, brush, fonts, light: self.light, hover: None, hits: vec![] });
         });
         self.surface = Some(surface);

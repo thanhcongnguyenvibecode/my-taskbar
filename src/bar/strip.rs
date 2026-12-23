@@ -58,8 +58,13 @@ impl Strip {
         (self.surface, self.shown) = (None, false);
     }
 
-    /// `light`: the theme, only used until there is a picture.
-    pub fn paint(&mut self, gpu: &Gpu, scale: f32, light: bool) -> Result<()> {
+    /// Nothing is left to draw before it can be seen.
+    pub fn ready(&self) -> bool {
+        self.rect.is_none() || self.shown
+    }
+
+    /// `fade`: come up slowly. `light`: the theme, only used until there is a picture.
+    pub fn paint(&mut self, gpu: &Gpu, scale: f32, light: bool, fade: bool) -> Result<()> {
         let Some(r) = self.rect.filter(|r| gpu.covers(r)) else { return Ok(()) };
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         if self.surface.is_none() {
@@ -78,10 +83,12 @@ impl Strip {
             cur: [0.0, 0.0, 0.0, 1.0],
             ..Default::default()
         };
-        gpu.render(surface, (w as u32, h as u32), (r.left, r.top), &[glass], false, |_, _| {})?;
+        gpu.render(surface, (w as u32, h as u32), (r.left, r.top), &[glass], &[], false, |_, _| {})?;
         if !self.shown {
             self.shown = true;
-            gpu.appear(surface, 0.0)?;
+            if fade {
+                gpu.appear(surface, 0.0)?;
+            }
             let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
         }
         Ok(())

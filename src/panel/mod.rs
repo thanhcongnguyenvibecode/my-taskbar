@@ -171,7 +171,7 @@ impl Panel {
             ..Default::default()
         };
         let mut hits = vec![];
-        gpu.render(surface, size, (self.rect.left, self.rect.top), &[glass], true, |c, brush| unsafe {
+        gpu.render(surface, size, (self.rect.left, self.rect.top), &[glass], &[], true, |c, brush| unsafe {
             c.SetTransform(&windows_numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: EDGE * s, M32: EDGE * s });
             let mut ui = Ui { c, brush, fonts, light, hover: self.hover, hits: vec![] };
             view.paint(&mut ui);

@@ -69,16 +69,23 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
 }
 
 // A window's picture pulled into its icon: pill = the open window and bg = the icon, both left, top, right, bottom;
-// opt = how far its top edge, its bottom edge and the bend are, 0..1.
+// opt = how far its top edge, its bottom edge and the bend are, 0..1, and the row above which nothing is drawn;
+// tint.x = the row down to which its lower edge is drawn out, like the strip does for large windows (0: it is not).
 SamplerState fine : register(s1);
 
 float4 genie(float4 pos : SV_Position) : SV_Target {
     float goal = (bg.y + bg.w) / 2;                // the picture ends in the middle of the icon
     float top = lerp(pill.y, goal, opt.x), bottom = lerp(pill.w, goal, opt.y);
+    float end = max(bottom, lerp(tint.x, goal, opt.y));
     float narrow = opt.z * smoothstep(pill.y, max(goal, pill.y + 1), pos.y);
     float l = lerp(pill.x, bg.x, narrow), r = lerp(pill.z, bg.z, narrow);
     float a = pos.x - l, b = r - pos.x;
-    float cover = saturate(a / fwidth(a) + 0.5) * saturate(b / fwidth(b) + 0.5) * saturate(pos.y - top + 0.5) * saturate(bottom - pos.y + 0.5);
-    float3 c = tex.Sample(fine, float2(a / (r - l), (pos.y - top) / max(bottom - top, 0.01))).rgb;
+    float cover = saturate(a / fwidth(a) + 0.5) * saturate(b / fwidth(b) + 0.5) * saturate(pos.y - top + 0.5) * saturate(end - pos.y + 0.5) * saturate(pos.y - opt.w + 0.5);
+    float2 at = float2(a / (r - l), (pos.y - top) / max(bottom - top, 0.01));
+    float3 c = tex.Sample(fine, at).rgb;
+    if (tint.x > 0 && pos.y > bottom) {
+        c = 0;                                     // just above the window's own border line, softened along it
+        for (int i = -4; i <= 4; i++) c += tex.SampleLevel(fine, float2(at.x + i * 0.002, 1 - 3 / (pill.w - pill.y)), 1).rgb / 9;
+    }
     return float4(c, 1) * cover;
 }
