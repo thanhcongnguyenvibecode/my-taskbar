@@ -27,6 +27,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=UPDATE_API");
     compile(s!("vs"), s!("vs_4_0"), "vs.cso");
     compile(s!("ps"), s!("ps_4_0"), "ps.cso");
+    compile(s!("genie"), s!("ps_4_0"), "genie.cso");
     let mut r = winresource::WindowsResource::new();
     r.set_icon("assets/icon.ico").set("ProductName", "My Taskbar").set("FileDescription", "My Taskbar");
     r.compile().expect("resource compiler");

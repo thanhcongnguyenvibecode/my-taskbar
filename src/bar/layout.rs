@@ -18,6 +18,10 @@ const REACH: f32 = CELL * 2.4;
 /// Room around the pill for the shadow, the widened pill and tooltips.
 pub const SIDE: f32 = 90.0;
 pub const ABOVE: f32 = 56.0;
+/// Icons grow upwards from this line, px from the top of the window.
+pub fn icon_base(s: f32) -> f32 {
+    (ABOVE + BAR / 2.0 + ICON / 2.0 - 1.0) * s
+}
 /// Top and height of a tooltip.
 pub const TIP: (f32, f32) = (9.0, 25.0);
 

@@ -4,11 +4,12 @@
 //! pill that takes the mouse, so the shadow and tooltip area never block the apps behind.
 
 pub mod action;
+mod flight;
 pub mod layout;
 mod paint;
 mod strip;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -42,6 +43,7 @@ use crate::system::{autostart, open, press, taskbar, warn};
 use crate::update::WM_UPDATE;
 use crate::window::{self, Event};
 use action::Action;
+use flight::{Flights, WM_PRESSED};
 use layout::*;
 use strip::Strip;
 
@@ -63,6 +65,7 @@ pub struct Bar {
     /// Notifications.
     banner: Panel,
     strip: Strip,
+    flights: Flights,
     strip_dirty: bool,
     /// A look at the windows above is due.
     cover_due: bool,
@@ -150,6 +153,7 @@ impl Bar {
                 panel,
                 banner,
                 strip,
+                flights: Flights::new(input)?,
                 strip_dirty: false,
                 cover_due: false,
                 still,
@@ -208,13 +212,18 @@ impl Bar {
         Ok(())
     }
 
+    /// Leave nothing half done in other apps' windows.
+    pub fn end(&mut self) {
+        self.flights.clear().into_iter().for_each(raise);
+    }
+
     /// Is there anything to draw?
     pub fn busy(&self) -> bool {
         self.dirty || self.animating() || [&self.panel, &self.banner].iter().any(|p| p.dirty && p.visible())
     }
 
     fn animating(&self) -> bool {
-        self.visible && (self.amount != self.wave() || self.heat != self.hot.is_some() as u8 as f32 || self.apps.iter().any(|a| a.bounce.is_some()))
+        self.visible && (self.flights.active() || self.amount != self.wave() || self.heat != self.hot.is_some() as u8 as f32 || self.apps.iter().any(|a| a.bounce.is_some()))
     }
 
     /// Icons rise only while the mouse is among them: over the small buttons they would crowd what is being aimed at.
@@ -266,6 +275,7 @@ impl Bar {
             self.panel.close();
             self.banner.close();
             self.strip.hide();
+            self.flights.clear().into_iter().for_each(raise);
             (self.surface, self.gpu) = (None, None);
             let gpu = Gpu::new(self.input, mon, self.still)?;
             self.surface = Some(gpu.surface(self.view)?);
@@ -383,6 +393,9 @@ impl Bar {
             self.visible = visible;
             self.close_panel();
             self.banner.close();
+            if !visible {
+                self.flights.clear().into_iter().for_each(raise);
+            }
             self.show(visible);
             toasts::enable(visible);
         }
@@ -630,16 +643,32 @@ impl Bar {
     }
 
     fn activate(&mut self, i: usize) {
-        let w = &self.apps[i].windows;
+        let w = self.apps[i].windows.clone();
         let front = w.contains(&self.foreground) && !unsafe { IsIconic(self.foreground) }.as_bool();
         match (w.as_slice(), front) {
             ([], _) => self.launch(i),
             ([one], true) => {
+                self.fly_down(*one);
                 let _ = unsafe { ShowWindowAsync(*one, SW_MINIMIZE) };
             }
             // Windows are front-most first, so taking the last one walks through all of them.
-            ([.., last], true) => raise(*last),
-            ([first, ..], false) => raise(*first),
+            ([.., last], true) => self.bring(*last),
+            ([first, ..], false) => self.bring(*first),
+        }
+    }
+
+    /// `h` is about to be minimized.
+    fn fly_down(&mut self, h: HWND) {
+        if let Some(gpu) = self.gpu.as_ref().filter(|_| self.visible) {
+            self.flights.minimize(gpu, h);
+        }
+    }
+
+    /// Bring up `h`, out of its icon if it is minimized.
+    fn bring(&mut self, h: HWND) {
+        let flies = unsafe { IsIconic(h) }.as_bool() && self.gpu.as_ref().is_some_and(|g| self.flights.restore(g, h));
+        if !flies {
+            raise(h);
         }
     }
 
@@ -665,7 +694,13 @@ impl Bar {
                     let _ = unsafe { PostMessageW(Some(*h), WM_CLOSE, WPARAM(0), LPARAM(0)) };
                 }
             }
-            Action::Raise(h) => raise(h),
+            Action::Raise(h) => self.bring(h),
+            Action::ShowDesktop => {
+                for h in self.apps.iter().flat_map(|a| a.windows.clone()).collect::<Vec<_>>() {
+                    self.fly_down(h);
+                }
+                press(&[VK_LWIN, VK_D]);
+            }
             Action::TaskManager => open("taskmgr.exe"),
             Action::ToggleWindowsTaskbar => {
                 taskbar::set_hidden(!taskbar::hidden());
@@ -711,6 +746,7 @@ impl Bar {
             WM_DRAG => self.drag((e.w.0 > 0).then(|| (e.point(), e.w.0 == 2))),
             WM_TIMER if e.w.0 == TIMER_SPRING => self.spring(),
             WM_TOASTS => self.show_toasts(),
+            WM_PRESSED => self.fly_down(HWND(e.w.0 as _)),
             WM_TRAY => self.tray_changed(),
             WM_CONTROLS => self.panel.dirty = true,
             WM_UPDATE => (self.dirty, self.panel.dirty) = (true, true),
@@ -779,6 +815,11 @@ impl Bar {
     }
 
     pub fn frame(&mut self) {
+        if self.flights.active()
+            && let Some(gpu) = &self.gpu
+        {
+            self.flights.step(gpu).into_iter().for_each(raise);
+        }
         // Several windows in one frame: only the last one waits for the monitor.
         let panel = self.panel.dirty && self.panel.visible();
         if std::mem::take(&mut self.strip_dirty)
@@ -811,9 +852,23 @@ impl Bar {
         self.panel.close();
         self.banner.close();
         self.strip.hide();
+        self.flights.clear().into_iter().for_each(raise);
         (self.surface, self.gpu) = (None, None);
         self.drop_bitmaps();
         self.dirty = true;
+    }
+
+    /// Where the icon of every window is on the screen.
+    fn icon_rects(&self) -> HashMap<isize, RECT> {
+        let base = self.win.top as f32 + icon_base(self.s);
+        let mut out = HashMap::new();
+        for slot in &self.shown {
+            let Kind::App(i) = slot.kind else { continue };
+            let (cx, half) = (self.win.left as f32 + self.left + slot.x + slot.w / 2.0, slot.w * ICON / CELL / 2.0);
+            let r = RECT { left: (cx - half) as i32, top: (base - 2.0 * half) as i32, right: (cx + half) as i32, bottom: base as i32 };
+            out.extend(self.apps.get(i).into_iter().flat_map(|a| &a.windows).map(|h| (h.0 as isize, r)));
+        }
+        out
     }
 
     fn draw(&mut self, wait: bool) {
@@ -832,6 +887,10 @@ impl Bar {
         let s = self.s;
         let (shown, l, r) = magnify(&self.base, self.width, self.mouse.0 - self.left, self.amount, s);
         self.shown = shown;
+        let icons = self.icon_rects();
+        if let Some(gpu) = &self.gpu {
+            self.flights.set_icons(gpu, icons);
+        }
         if self.fonts.is_none() {
             self.fonts = Fonts::new(&self.dw, s).ok();
         }
@@ -891,15 +950,17 @@ fn app_menu(a: &App) -> Menu {
 fn bar_menu() -> Menu {
     let taskbar = if taskbar::hidden() { "Hiện taskbar Windows" } else { "Ẩn taskbar Windows" };
     let check = if autostart::enabled() { "\u{E73D}" } else { "\u{E739}" };
+    // The mouse is just below: what is used most comes last, and what must not be hit by accident first.
     Menu(vec![
-        Item::Row("\u{E9D9}", "Task Manager".into(), Action::TaskManager),
-        Item::Row("\u{E713}", "Cài đặt Windows".into(), Action::Open("ms-settings:")),
+        Item::Row("\u{E7E8}", "Thoát (Ctrl+Alt+Shift+R)".into(), Action::Quit),
         Item::Line,
         Item::Row("\u{E90E}", taskbar.into(), Action::ToggleWindowsTaskbar),
         Item::Row(check, "Khởi động cùng Windows".into(), Action::ToggleAutostart),
         Item::Update,
         Item::Line,
-        Item::Row("\u{E7E8}", "Thoát (Ctrl+Alt+Shift+R)".into(), Action::Quit),
+        Item::Row("\u{E80F}", "Về màn hình chính".into(), Action::ShowDesktop),
+        Item::Row("\u{E713}", "Cài đặt Windows".into(), Action::Open("ms-settings:")),
+        Item::Row("\u{E9D9}", "Task Manager".into(), Action::TaskManager),
     ])
 }
 

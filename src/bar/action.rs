@@ -12,6 +12,8 @@ pub enum Action {
     TogglePin(Ident),
     CloseWindows(Ident),
     Raise(HWND),
+    /// Minimize everything, or bring it back.
+    ShowDesktop,
     TaskManager,
     ToggleWindowsTaskbar,
     ToggleAutostart,

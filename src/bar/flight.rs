@@ -1,0 +1,329 @@
+//! Windows pulled into their icon on the bar when minimized, and back out of it, like the genie of macOS. Windows' own
+//! animation is short and fades away halfway.
+//!
+//! By the time Windows tells that a window is being minimized, its own animation runs already. So it has to be turned
+//! off just before: when the bar itself minimizes, or when the mouse goes down where a window has its minimize button
+//! (it minimizes when the button comes up). A picture of the window, taken off the screen, then lies over it until it
+//! is gone. Windows minimized any other way, such as with the keyboard, keep the animation of Windows.
+//!
+//! DWM thumbnails would need no picture, but they only draw rectangles, and enough of them for a curve run at 36 fps.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
+use std::time::Instant;
+
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+use super::union;
+use crate::render::gpu::{Glass, Gpu, Picture, Surface};
+use crate::window;
+
+/// The mouse went down on the minimize button of window `w`.
+pub const WM_PRESSED: u32 = WM_APP + 7;
+
+/// Seconds from window to icon.
+const TIME: f32 = 0.42;
+/// How long the picture of a restored window stays, for the window itself to come up below it.
+const HOLD: f32 = 0.08;
+/// The window was not minimized after all, or hangs and does not come up: let go of its picture.
+const GIVE_UP: f32 = 0.3;
+/// Minimized windows whose picture is kept for the way back, some 2 MB each. The others come back the way of Windows.
+const KEEP: usize = 5;
+
+#[derive(PartialEq, Clone, Copy)]
+enum Stage {
+    /// Over the window, which is about to be minimized.
+    Waiting(Instant),
+    Down,
+    Up,
+    /// Over the window again, which is about to be restored; `true` once it is.
+    Landed(Instant, bool),
+}
+
+struct Flight {
+    hwnd: HWND,
+    picture: Picture,
+    /// Where the window is when open.
+    open: RECT,
+    /// 0 at the window, 1 in the icon.
+    t: f32,
+    stage: Stage,
+}
+
+pub struct Flights {
+    /// Shown around everything that flies, on top. Clicks go through it.
+    sky: HWND,
+    surface: Option<Surface>,
+    area: RECT,
+    /// Icons on screen, by window.
+    icons: HashMap<isize, RECT>,
+    now: Vec<Flight>,
+    /// Pictures of minimized windows, and where those were.
+    kept: Vec<(HWND, Picture, RECT)>,
+    last: Instant,
+}
+
+static NOTIFY: AtomicIsize = AtomicIsize::new(0);
+
+/// Some window took the mouse: a button went down in it.
+extern "system" fn on_capture(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
+    let mut p = POINT::default();
+    unsafe {
+        let top = GetAncestor(h, GA_ROOT);
+        if GetCursorPos(&mut p).is_ok() && frame_of(top).is_some_and(|r| on_minimize(&r, p, GetDpiForWindow(top) as f32 / 96.0)) {
+            let _ = PostMessageW(Some(HWND(NOTIFY.load(SeqCst) as _)), WM_PRESSED, WPARAM(top.0 as usize), LPARAM(0));
+        }
+    }
+}
+
+/// Is `p` where windows have their minimize button, the third from the right? Going by the place also finds the ones
+/// apps draw themselves, and a wrong guess does no harm.
+fn on_minimize(r: &RECT, p: POINT, s: f32) -> bool {
+    let (x, y) = ((r.right - p.x) as f32 / s, (p.y - r.top) as f32 / s);
+    (80.0..150.0).contains(&x) && (0.0..48.0).contains(&y)
+}
+
+/// How far the top edge, the bottom edge and the bend are at `t`. The window first bends into a funnel that ends in the
+/// icon, then slides down through it, its lower edge ahead.
+fn shape(t: f32) -> [f32; 3] {
+    let soft = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    [soft((t - 0.2) / 0.8), soft(t / 0.65), soft(t / 0.45)]
+}
+
+/// How many times smaller `r` is photographed and drawn: a few MB whatever the screen, and too fast to look soft.
+fn coarse(r: &RECT) -> i32 {
+    let area = (r.right - r.left) as f32 * (r.bottom - r.top) as f32;
+    (area / 1.1e6).sqrt().ceil().max(1.0) as i32
+}
+
+fn frame_of(h: HWND) -> Option<RECT> {
+    let mut r = RECT::default();
+    unsafe { DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32) }.ok()?;
+    (r.right > r.left && r.bottom > r.top).then_some(r)
+}
+
+/// Nothing lies over `h`, as far as its middle and corners tell: its picture can be taken off the screen.
+fn in_sight(h: HWND, r: &RECT) -> bool {
+    let (w, d) = (r.right - r.left, r.bottom - r.top);
+    [(2, 2), (1, 1), (3, 1), (1, 3), (3, 3)].iter().all(|(x, y)| unsafe { GetAncestor(WindowFromPoint(POINT { x: r.left + w * x / 4, y: r.top + d * y / 4 }), GA_ROOT) } == h)
+}
+
+fn pressed() -> bool {
+    [VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
+}
+
+fn native_animation(h: HWND, on: bool) -> bool {
+    let off = BOOL::from(!on);
+    unsafe { DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as _, 4) }.is_ok()
+}
+
+/// Did the user leave window animations on?
+fn wanted() -> bool {
+    let mut a = ANIMATIONINFO { cbSize: size_of::<ANIMATIONINFO>() as u32, ..Default::default() };
+    unsafe { SystemParametersInfoW(SPI_GETANIMATION, a.cbSize, Some(&mut a as *mut _ as _), Default::default()) }.is_ok() && a.iMinAnimate != 0
+}
+
+impl Flights {
+    /// `notify` gets WM_PRESSED.
+    pub fn new(notify: HWND) -> Result<Flights> {
+        let sky = window::create(WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP)?;
+        NOTIFY.store(notify.0 as isize, SeqCst);
+        unsafe { SetWinEventHook(EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTURESTART, None, Some(on_capture), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+        Ok(Flights { sky, surface: None, area: RECT::default(), icons: HashMap::new(), now: vec![], kept: vec![], last: Instant::now() })
+    }
+
+    /// Put `picture` over the place of `h`, or into its icon. `false`: nothing flies.
+    fn start(&mut self, gpu: &Gpu, h: HWND, picture: Picture, open: RECT, up: bool) -> bool {
+        // Programs run as administrator do not let this one change them: they keep the animation of Windows.
+        let Some(icon) = self.icons.get(&(h.0 as isize)).filter(|_| native_animation(h, false)) else { return false };
+        let first = self.now.is_empty();
+        let place = union(open, *icon);
+        self.area = if first { place } else { union(self.area, place) };
+        let (t, stage) = if up { (1.0, Stage::Up) } else { (0.0, Stage::Waiting(Instant::now())) };
+        self.now.push(Flight { hwnd: h, picture, open, t, stage });
+        self.last = Instant::now();
+        let a = self.area;
+        unsafe {
+            let _ = SetWindowPos(self.sky, Some(HWND_TOPMOST), a.left, a.top, a.right - a.left, a.bottom - a.top, SWP_NOACTIVATE);
+        }
+        if self.surface.is_none() {
+            self.surface = gpu.surface(self.sky).ok();
+        }
+        if let Some(s) = &self.surface {
+            let _ = gpu.enlarge(s, coarse(&a) as f32);
+        }
+        if self.draw(gpu).is_err() {
+            self.end(gpu, self.now.len() - 1);
+            return false;
+        }
+        let _ = unsafe { ShowWindow(self.sky, SW_SHOWNOACTIVATE) };
+        true
+    }
+
+    /// `h` is about to be minimized: be ready.
+    pub fn minimize(&mut self, gpu: &Gpu, h: HWND) {
+        if unsafe { IsIconic(h) }.as_bool() || !self.icons.contains_key(&(h.0 as isize)) || !wanted() {
+            return;
+        }
+        if let Some(i) = self.now.iter().position(|f| f.hwnd == h) {
+            self.end(gpu, i);
+        }
+        if let Some(open) = frame_of(h).filter(|r| in_sight(h, r))
+            && let Ok(picture) = gpu.photo(&open, coarse(&open))
+        {
+            self.start(gpu, h, picture, open, false);
+        }
+    }
+
+    /// Fly the minimized window `h` out of its icon. `false`: it cannot, restore it right away.
+    pub fn restore(&mut self, gpu: &Gpu, h: HWND) -> bool {
+        if let Some(f) = self.now.iter_mut().find(|f| f.hwnd == h) {
+            // On its way down: turn round.
+            if matches!(f.stage, Stage::Waiting(_) | Stage::Down) {
+                f.stage = Stage::Up;
+            }
+            return true;
+        }
+        let Some(i) = self.kept.iter().position(|k| k.0 == h) else { return false };
+        let (_, picture, open) = self.kept.remove(i);
+        wanted() && self.start(gpu, h, picture, open, true)
+    }
+
+    fn draw(&mut self, gpu: &Gpu) -> Result<()> {
+        let Some(surface) = &mut self.surface else { return Err(E_FAIL.into()) };
+        let a = self.area;
+        let k = coarse(&a) as f32;
+        let local = |r: &RECT| [r.left - a.left, r.top - a.top, r.right - a.left, r.bottom - a.top].map(|v| v as f32 / k);
+        let all: Vec<_> = self
+            .now
+            .iter()
+            // Not under a pressed button: the window itself is still there, and sharper.
+            .filter(|f| !(pressed() && matches!(f.stage, Stage::Waiting(_))))
+            .filter_map(|f| {
+                let [top, bottom, bend] = shape(f.t);
+                let icon = self.icons.get(&(f.hwnd.0 as isize))?;
+                Some((&f.picture, Glass { pill: local(&f.open), bg: local(icon), opt: [top, bottom, bend, 0.0], ..Default::default() }))
+            })
+            .collect();
+        let size = |v: i32| (v as f32 / k).ceil() as u32;
+        gpu.genie(surface, (size(a.right - a.left), size(a.bottom - a.top)), &all)
+    }
+
+    fn end(&mut self, gpu: &Gpu, i: usize) {
+        let f = self.now.remove(i);
+        native_animation(f.hwnd, true);
+        if f.stage == Stage::Down
+            && let Ok(small) = gpu.smaller(&f.picture)
+        {
+            self.kept.push((f.hwnd, small, f.open));
+            if self.kept.len() > KEEP {
+                self.kept.remove(0);
+            }
+        }
+        if self.now.is_empty() {
+            let _ = unsafe { ShowWindow(self.sky, SW_HIDE) };
+            self.surface = None;
+            drop(f);
+            gpu.trim();
+        }
+    }
+
+    /// Where the icons are now.
+    pub fn set_icons(&mut self, gpu: &Gpu, icons: HashMap<isize, RECT>) {
+        self.icons = icons;
+        // A window that came back some other way may have changed since.
+        let before = self.kept.len();
+        self.kept.retain(|k| self.icons.contains_key(&(k.0.0 as isize)) && unsafe { IsIconic(k.0) }.as_bool());
+        if self.kept.len() != before {
+            gpu.trim();
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        !self.now.is_empty()
+    }
+
+    /// Next frame. Returns the windows whose picture is back in place: they are to be restored now.
+    pub fn step(&mut self, gpu: &Gpu) -> Vec<HWND> {
+        let now = Instant::now();
+        let by = (now - self.last).as_secs_f32().min(0.05) / TIME;
+        self.last = now;
+        let mut back = vec![];
+        for i in (0..self.now.len()).rev() {
+            let f = &mut self.now[i];
+            let iconic = unsafe { IsIconic(f.hwnd) }.as_bool();
+            let late = |since: Instant, limit| (now - since).as_secs_f32() > limit;
+            let mut done = !self.icons.contains_key(&(f.hwnd.0 as isize));
+            match f.stage {
+                Stage::Waiting(_) if iconic => f.stage = Stage::Down,
+                Stage::Waiting(_) if pressed() => f.stage = Stage::Waiting(now),
+                Stage::Waiting(since) => done |= late(since, GIVE_UP),
+                Stage::Down => {
+                    f.t = (f.t + by).min(1.0);
+                    done |= f.t == 1.0 || !iconic; // or something else brought the window back
+                }
+                Stage::Up => {
+                    f.t = (f.t - by).max(0.0);
+                    if f.t == 0.0 {
+                        f.stage = Stage::Landed(now, false);
+                        back.push(f.hwnd);
+                    }
+                }
+                Stage::Landed(_, false) if !iconic => f.stage = Stage::Landed(now, true),
+                Stage::Landed(since, there) => done |= late(since, if there { HOLD } else { GIVE_UP }),
+            }
+            if done {
+                self.end(gpu, i);
+            }
+        }
+        if self.active() {
+            let _ = self.draw(gpu); // a lost device is noticed by the bar, drawn right after
+        }
+        back
+    }
+
+    /// The bar or its GPU goes away: end everything at once. Returns the windows that were still to be restored.
+    pub fn clear(&mut self) -> Vec<HWND> {
+        self.kept.clear();
+        let _ = unsafe { ShowWindow(self.sky, SW_HIDE) };
+        self.surface = None;
+        let flying = std::mem::take(&mut self.now);
+        for f in &flying {
+            native_animation(f.hwnd, true);
+        }
+        flying.iter().filter(|f| f.stage == Stage::Up).map(|f| f.hwnd).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_funnel_leads_from_the_window_into_the_icon() {
+        assert_eq!(shape(0.0), [0.0; 3]);
+        assert_eq!(shape(1.0), [1.0; 3]);
+        let all: Vec<_> = (0..=50).map(|t| shape(t as f32 / 50.0)).collect();
+        assert!(all.iter().all(|[top, bottom, bend]| top <= bottom && bottom <= bend), "bent before it slides, lower edge ahead");
+        assert!(all.windows(2).all(|p| (0..3).all(|i| p[0][i] <= p[1][i])), "never back");
+    }
+
+    #[test]
+    fn only_the_minimize_button_counts() {
+        let r = RECT { left: 100, top: 50, right: 1600, bottom: 900 };
+        for s in [1.0, 1.5, 3.0] {
+            let at = |button: f32| on_minimize(&r, POINT { x: r.right - (button * 46.0 * s) as i32, y: r.top + (15.0 * s) as i32 }, s);
+            assert!(!at(0.5) && !at(1.5) && at(2.5) && !at(3.5));
+        }
+        assert!(!on_minimize(&r, POINT { x: 1485, y: 400 }, 1.0));
+    }
+}

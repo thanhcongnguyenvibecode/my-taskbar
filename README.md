@@ -16,7 +16,7 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 - **Đồng hồ** mở lịch (cuộn để đổi tháng, có nút mở Thông báo của Windows).
 - **Pin** (máy không có pin: biểu tượng hai công tắc) mở trung tâm điều khiển. Bật / tắt ngay tại chỗ: Wi-Fi, Bluetooth, máy bay, phát Wi-Fi, ánh sáng ban đêm, âm lượng, độ sáng. Mở bảng hoặc trang của Windows: tiết kiệm pin, VPN, chiếu, truyền, chia sẻ, phụ đề, trợ năng, thiết bị âm thanh.
 - **Dưới cửa sổ lớn**, dải trống ở đáy màn hình được nối tiếp bằng màu mép dưới của cửa sổ, không lộ hình nền.
-- **Chuột phải vào chỗ trống:** Task Manager, ẩn / hiện taskbar Windows, tự chạy cùng Windows, cập nhật.
+- **Chuột phải vào chỗ trống:** về màn hình chính (chọn lần nữa để các cửa sổ trở lại), Cài đặt Windows, Task Manager, ẩn / hiện taskbar Windows, tự chạy cùng Windows, cập nhật.
 - **Khay hệ thống** nằm ngay trên thanh; nút `<` mở các icon ẩn. Chọn icon luôn hiện trong Settings > Personalization > Taskbar > Other system tray icons.
 - Danh sách ghim lấy từ taskbar Windows; khi bạn ghim / bỏ ghim, nó được lưu ở `%APPDATA%\my-taskbar\pins.txt`.
 

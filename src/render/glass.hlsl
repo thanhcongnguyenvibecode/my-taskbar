@@ -48,7 +48,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
     float3 c = tint.rgb;
     if (opt.z > 0) {
         float2 off = -n * bend * 30 * s;
-        float radius = lerp(7 * opt.w * opt.w, 1.5, t) * s, lod = lerp(2.5 * opt.w, 0.8, t);
+        float radius = lerp(7 * opt.w * opt.w, 1.5, t) * s, lod = lerp(2.5 * opt.w, 0.8, t) + max(log2(s / 1.5), 0); // coarser on dense screens, or the taps show
         c = blur(pos.xy + off, radius, lod);
         if (t > 0.35) {                            // dispersion, only where the glass really bends
             c.r = blur(pos.xy + off * 1.10, radius, lod).r;
@@ -66,4 +66,19 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
     c += cur.z * exp(-dot(g, g)) * (0.10 + 0.25 * rim);
 
     return float4(saturate(c) * cover, cover + shadow * (1 - cover));
+}
+
+// A window's picture pulled into its icon: pill = the open window and bg = the icon, both left, top, right, bottom;
+// opt = how far its top edge, its bottom edge and the bend are, 0..1.
+SamplerState fine : register(s1);
+
+float4 genie(float4 pos : SV_Position) : SV_Target {
+    float goal = (bg.y + bg.w) / 2;                // the picture ends in the middle of the icon
+    float top = lerp(pill.y, goal, opt.x), bottom = lerp(pill.w, goal, opt.y);
+    float narrow = opt.z * smoothstep(pill.y, max(goal, pill.y + 1), pos.y);
+    float l = lerp(pill.x, bg.x, narrow), r = lerp(pill.z, bg.z, narrow);
+    float a = pos.x - l, b = r - pos.x;
+    float cover = saturate(a / fwidth(a) + 0.5) * saturate(b / fwidth(b) + 0.5) * saturate(pos.y - top + 0.5) * saturate(bottom - pos.y + 0.5);
+    float3 c = tex.Sample(fine, float2(a / (r - l), (pos.y - top) / max(bottom - top, 0.01))).rgb;
+    return float4(c, 1) * cover;
 }

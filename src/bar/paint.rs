@@ -19,8 +19,7 @@ impl Bar {
             let cx = x0 + slot.w / 2.0;
             let cell = rect(x0, top, slot.w, BAR * s);
             let half = slot.w * ICON / CELL / 2.0;
-            // Icons grow upwards from a common baseline.
-            let base = mid + (ICON / 2.0 - 1.0) * s;
+            let base = icon_base(s);
 
             // The small buttons: a glow behind, and what is on them swells a little.
             let heat = if self.hot == Some(slot.kind) { self.heat } else { 0.0 };

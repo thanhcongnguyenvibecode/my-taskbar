@@ -1,5 +1,6 @@
 # Builds target\dev from a patched copy of the source, never touching src itself:
 # Edge windows count as Zalo's notification, and the environment variable SIM_PC hides battery and brightness.
+# SIM_SCALE=3 draws at 300 % and SIM_LOW=1 makes the screen 768 px high.
 # -Ota: unpatched, but asking http://localhost:8765/latest.json for updates (for lifecycle.ps1).
 param([switch]$Ota)
 $ErrorActionPreference='Stop'
@@ -10,6 +11,8 @@ function Patch($file,$from,$to){$p="$copy\$file";$s=[IO.File]::ReadAllText($p);i
 if($Ota){$env:UPDATE_API='http://localhost:8765/latest.json'}
 else{
  Patch 'src\system\toasts.rs' '[(&str, &str); 1] = [(r"\zalo.exe", "Zalo")]' '[(&str, &str); 2] = [(r"\zalo.exe", "Zalo"), (r"\msedge.exe", "Zalo")]'
+ Patch 'src\bar\mod.rs' 'let mut s = dx as f32 / 96.0;' 'let mut s = std::env::var("SIM_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(dx as f32 / 96.0);'
+ Patch 'src\bar\mod.rs' 'self.monitor = info.rcMonitor;' 'self.monitor = info.rcMonitor; if std::env::var_os("SIM_LOW").is_some() { self.monitor.top = self.monitor.bottom - 768; }'
  foreach($f in 'pub fn power() -> Option<(u32, bool)> {','pub fn brightness() -> Option<f32> {'){Patch 'src\system\controls.rs' $f ($f+' if std::env::var_os("SIM_PC").is_some() { return None; }')}
 }
 Push-Location $copy

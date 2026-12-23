@@ -19,8 +19,8 @@ cập nhật OTA. Bộ cài: `dist\MyTaskbar-Setup.exe`.
 Trên máy người dùng: thanh chạy từ `target\release\my-taskbar.exe` (chưa cài bằng bộ cài), và khóa Run `My Taskbar` trỏ tới đúng tệp đó.
 
 **Chưa làm / chờ người dùng quyết định**
-- Git chỉ có trên máy (nhánh `main`, mốc `v1.2.0`), chưa có remote. Kho GitHub `thanhcongnguyenvibecode/my-taskbar` ghi trong `Cargo.toml` **chưa được tạo**, nên OTA chưa có gì để tải.
-  Đã hỏi về việc tạo kho công khai và phát hành, người dùng chưa trả lời. Không tự đăng.
+- Kho GitHub `thanhcongnguyenvibecode/my-taskbar` đang **riêng tư** và chưa có bản phát hành nào, nên OTA chưa có gì để tải (OTA cần kho công khai).
+  Chuyển công khai và phát hành là việc người dùng quyết định. Không tự làm.
 - Bộ cài chưa ký số (SmartScreen cảnh báo). OTA chỉ dựa vào HTTPS và SHA-256 do GitHub công bố.
 
 **Chưa kiểm chứng**
@@ -49,9 +49,11 @@ gọi `Bar::handle`, rồi `Bar::frame` nếu có gì cần vẽ. Không có gì
 | `WM_UPDATE` (+4) | `update.rs` | Trạng thái cập nhật đổi |
 | `WM_DRAG` (+5) | `system/drop.rs` | Đang kéo gì đó trên thanh |
 | `WM_TOASTS` (+6) | `system/toasts.rs` | Danh sách thông báo đổi |
+| `WM_PRESSED` (+7) | `bar/flight.rs` | Vừa nhấn chuột vào nút thu nhỏ của một cửa sổ |
 
 Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (lịch / điều khiển / menu,
-nhận tiêu điểm), `banner` (thông báo, không lấy tiêu điểm), `strip` (dải lấp đáy màn hình, nằm ngay sau cửa sổ lớn).
+nhận tiêu điểm), `banner` (thông báo, không lấy tiêu điểm), `strip` (dải lấp đáy màn hình, nằm ngay sau cửa sổ lớn),
+`sky` (`bar/flight.rs`: chỉ hiện trong lúc cửa sổ bị hút vào / chui ra khỏi icon, nằm trên cùng, chuột đi xuyên qua).
 
 Tiến trình thứ hai, `my-taskbar.exe --guard <pid>`, chờ thanh kết thúc theo bất kỳ cách nào rồi hiện lại taskbar Windows và thông báo gốc.
 
@@ -70,6 +72,10 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Shader được biên dịch trong `build.rs`; lúc chạy không nạp `d3dcompiler`.
 
 **Windows**
+- Hoạt ảnh thu nhỏ của Windows đã chạy **trước** khi `HSHELL_GETMINRECT` tới, và mọi lệnh DWM gọi lúc đó bị giữ hơn 0,1 giây. Phải tắt nó từ trước: `flight.rs` làm việc này
+  khi thanh tự thu nhỏ, hoặc khi chuột nhấn xuống ở vùng nút thu nhỏ (`EVENT_SYSTEM_CAPTURESTART`). Win+D, Win+Down bằng bàn phím vẫn dùng hoạt ảnh gốc.
+- Hút vào icon vẽ bằng một ảnh chụp và shader `genie`. Đừng ghép từ nhiều DWM thumbnail: 120 dải chỉ được 36 hình/giây. Ảnh và vùng vẽ nhỏ hơn thật 2-3 lần (`coarse`):
+  để nguyên cỡ thì RAM lên 144 MB. Chỉ giữ ảnh của 5 cửa sổ thu nhỏ gần nhất (`KEEP`); cửa sổ cũ hơn mở lại bằng hoạt ảnh gốc.
 - Tiến trình canh giữ phải là con của Explorer (`spawn_under_explorer`), nếu không đóng terminal sẽ giết cả hai và mất taskbar.
 - Khi thoát gọi `TerminateProcess`: giải phóng đối tượng GPU từng mất vài giây.
 - Cửa sổ thông báo của Windows luôn "visible", chỉ bị cloak: phải nghe `EVENT_OBJECT_UNCLOAKED`. `EnumWindows` không liệt kê nó, dùng `FindWindowExW`.
@@ -100,6 +106,9 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `scripts\test\` | Kiểm tra gì |
 |---|---|
 | `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |
+| `sizes.ps1` | Chụp thanh và các bảng ở 100, 125, 200, 300 % và màn hình thấp |
+| `minimize.ps1` | Đường bay của cửa sổ khi thu nhỏ / mở lại. Mượn chuột 0,2 giây |
+| `desktop.ps1` | Nút "Về màn hình chính". Thu nhỏ mọi cửa sổ trong chốc lát |
 | `notify.ps1` | Thông báo Windows, thông báo app tự vẽ, trả lại bản gốc khi thanh bị giết |
 | `drag.ps1` | Kéo thả thật. **Chiếm chuột** khoảng 15 giây: chỉ chạy khi người dùng không dùng máy (`idle.ps1` cho biết số ms từ lần chạm chuột / phím cuối) |
 | `memory.ps1` | RAM khi mở / đóng bảng 60 lần (thanh phải đang chạy) |

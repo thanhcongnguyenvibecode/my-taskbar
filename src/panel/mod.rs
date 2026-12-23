@@ -89,6 +89,8 @@ impl Panel {
     pub fn open(&mut self, view: Box<dyn View>, owner: u32, gpu: &Gpu, monitor: RECT, (x, y): (i32, i32), s: f32) -> Result<()> {
         self.close();
         let (w, h) = view.size();
+        // On a low screen the whole panel shrinks rather than losing its top.
+        let s = s.min((y - monitor.top) as f32 / (h + 2.0 * GAP));
         let (pw, ph) = (((w + 2.0 * EDGE) * s).ceil() as i32, ((h + 2.0 * EDGE) * s).ceil() as i32);
         // The shadow may leave the screen, the glass keeps its distance.
         let slack = ((EDGE - GAP) * s) as i32;

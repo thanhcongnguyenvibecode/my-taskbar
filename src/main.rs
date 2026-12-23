@@ -84,6 +84,7 @@ fn run(still: bool, keep: bool) -> Result<()> {
                 bar.frame();
             }
         }
+        bar.end();
         system::toasts::reveal_all();
         // Nothing is left to save, and releasing the GPU objects under a running capture can stall for a while:
         // end at once, so the guard gives the Windows taskbar back without delay.

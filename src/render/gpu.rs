@@ -1,4 +1,4 @@
-//! Direct3D 11 + DirectComposition renderer. Pixels never leave the GPU:
+//! Direct3D 11 + DirectComposition renderer. Pixels of the live glass never leave the GPU:
 //! duplicated desktop -> shared texture -> mip chain -> one pixel shader -> swap chain.
 //! One `Gpu` serves every window; each window draws into its own `Surface`.
 
@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::Win32::Graphics::Gdi::HMONITOR;
+use windows::Win32::Graphics::Gdi::*;
 use windows::core::*;
 
 use super::capture::{Bg, Capture, Shared};
@@ -42,8 +42,10 @@ pub struct Gpu {
     dcomp: IDCompositionDevice,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
+    genie: ID3D11PixelShader,
     cb: ID3D11Buffer,
     sampler: ID3D11SamplerState,
+    fine: ID3D11SamplerState,
     blend: ID3D11BlendState,
     shared: Arc<Shared>,
     backdrop: RefCell<Option<Backdrop>>,
@@ -68,6 +70,22 @@ pub struct Surface {
     size: (u32, u32),
     visual: IDCompositionVisual,
     _target: IDCompositionTarget,
+}
+
+/// A still picture with its mip chain.
+pub struct Picture(ID3D11ShaderResourceView);
+
+fn picture_desc(w: u32, h: u32) -> D3D11_TEXTURE2D_DESC {
+    D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+        MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+        ..Default::default() // MipLevels 0: all of them
+    }
 }
 
 /// The adapter that drives `monitor`: on hybrid laptops only that one can duplicate it.
@@ -114,9 +132,10 @@ impl Gpu {
             let factory: IDXGIFactory2 = adapter.GetParent()?;
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
 
-            let (mut vs, mut ps, mut cb, mut sampler) = (None, None, None, None);
+            let (mut vs, mut ps, mut genie, mut cb, mut sampler, mut fine) = (None, None, None, None, None, None);
             dev.CreateVertexShader(include_bytes!(concat!(env!("OUT_DIR"), "/vs.cso")), None, Some(&mut vs))?;
             dev.CreatePixelShader(include_bytes!(concat!(env!("OUT_DIR"), "/ps.cso")), None, Some(&mut ps))?;
+            dev.CreatePixelShader(include_bytes!(concat!(env!("OUT_DIR"), "/genie.cso")), None, Some(&mut genie))?;
             dev.CreateBuffer(&D3D11_BUFFER_DESC { ByteWidth: size_of::<Glass>() as u32, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() }, None, Some(&mut cb))?;
             dev.CreateSamplerState(
                 &D3D11_SAMPLER_DESC {
@@ -129,6 +148,9 @@ impl Gpu {
                 },
                 Some(&mut sampler),
             )?;
+            // For pictures squeezed far more one way than the other.
+            let clamp = D3D11_TEXTURE_ADDRESS_CLAMP;
+            dev.CreateSamplerState(&D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_ANISOTROPIC, MaxAnisotropy: 8, AddressU: clamp, AddressV: clamp, AddressW: clamp, MaxLOD: f32::MAX, ..Default::default() }, Some(&mut fine))?;
 
             // Premultiplied "over".
             let mut over = D3D11_BLEND_DESC::default();
@@ -153,7 +175,7 @@ impl Gpu {
             let cap = Capture { dev: cap_dev.unwrap(), ctx: cap_ctx.unwrap(), output, shared: shared.clone(), notify: notify.0 as isize, still };
             std::thread::spawn(move || cap.run());
 
-            Ok(Gpu { d2d, brush, dev, ctx, factory, dcomp, vs: vs.unwrap(), ps: ps.unwrap(), cb: cb.unwrap(), sampler: sampler.unwrap(), blend: blend.unwrap(), shared, backdrop: RefCell::new(None), fold: Cell::new(None) })
+            Ok(Gpu { d2d, brush, dev, ctx, factory, dcomp, vs: vs.unwrap(), ps: ps.unwrap(), genie: genie.unwrap(), cb: cb.unwrap(), sampler: sampler.unwrap(), fine: fine.unwrap(), blend: blend.unwrap(), shared, backdrop: RefCell::new(None), fold: Cell::new(None) })
         }
     }
 
@@ -214,6 +236,7 @@ impl Gpu {
     /// Hand back the video memory a closed panel leaves cached in the driver and in Direct2D.
     pub fn trim(&self) {
         unsafe {
+            let _ = self.dcomp.Commit(); // lets go of the buffers of closed windows
             if let Ok(d) = self.d2d.GetDevice() {
                 d.ClearResources(0);
             }
@@ -287,9 +310,95 @@ impl Gpu {
         }
     }
 
-    /// One frame: the pieces of glass, then whatever `draw` adds with Direct2D. `origin` is the window's screen
-    /// position. `wait` for the monitor, or leave that to the next window drawn in the same frame.
-    pub fn render(&self, to: &mut Surface, size: (u32, u32), origin: (i32, i32), glass: &[Glass], wait: bool, draw: impl FnOnce(&ID2D1DeviceContext, &ID2D1SolidColorBrush)) -> Result<()> {
+    /// The part `r` of the screen as it is now, `k` times smaller. Windows that hide from captures are not in it.
+    pub fn photo(&self, r: &RECT, k: i32) -> Result<Picture> {
+        let (rw, rh) = (r.right - r.left, r.bottom - r.top);
+        let (w, h) = ((rw / k).max(1), (rh / k).max(1));
+        let mut raw = None;
+        unsafe {
+            // GDI copies straight into this one: no copy in ordinary memory, and none left behind in the driver.
+            self.dev.CreateTexture2D(&D3D11_TEXTURE2D_DESC { MipLevels: 1, MiscFlags: D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32, ..picture_desc(w as u32, h as u32) }, None, Some(&mut raw))?;
+            let raw: ID3D11Texture2D = raw.unwrap();
+            let surface: IDXGISurface1 = raw.cast()?;
+            let dc = surface.GetDC(true)?;
+            let screen = GetDC(None);
+            SetStretchBltMode(dc, HALFTONE);
+            let done = StretchBlt(dc, 0, 0, w, h, Some(screen), r.left, r.top, rw, rh, SRCCOPY).ok();
+            ReleaseDC(None, screen);
+            surface.ReleaseDC(None)?;
+            done?;
+            self.picture(w as u32, h as u32, &raw)
+        }
+    }
+
+    /// A copy of `from` with a mip chain.
+    fn picture(&self, w: u32, h: u32, from: &ID3D11Texture2D) -> Result<Picture> {
+        let (mut tex, mut srv) = (None, None);
+        unsafe {
+            self.dev.CreateTexture2D(&picture_desc(w, h), None, Some(&mut tex))?;
+            let tex: ID3D11Texture2D = tex.unwrap();
+            self.dev.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+            let picture = Picture(srv.unwrap());
+            self.ctx.CopySubresourceRegion(&tex, 0, 0, 0, 0, from, 0, None);
+            self.ctx.GenerateMips(&picture.0);
+            Ok(picture)
+        }
+    }
+
+    /// A copy two thirds as large, to keep.
+    pub fn smaller(&self, p: &Picture) -> Result<Picture> {
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        let (mut raw, mut rtv) = (None, None);
+        unsafe {
+            p.0.GetResource()?.cast::<ID3D11Texture2D>()?.GetDesc(&mut d);
+            let (w, h) = ((d.Width * 2 / 3).max(1), (d.Height * 2 / 3).max(1));
+            self.dev.CreateTexture2D(&D3D11_TEXTURE2D_DESC { MipLevels: 1, MiscFlags: 0, ..picture_desc(w, h) }, None, Some(&mut raw))?;
+            let raw: ID3D11Texture2D = raw.unwrap();
+            self.dev.CreateRenderTargetView(&raw, None, Some(&mut rtv))?;
+            let all = [0.0, 0.0, w as f32, h as f32];
+            self.pass(&rtv, (w, h), &self.genie);
+            self.ctx.OMSetBlendState(None, None, u32::MAX);
+            self.ctx.PSSetShaderResources(0, Some(&[Some(p.0.clone())]));
+            self.ctx.UpdateSubresource(&self.cb, 0, None, &Glass { pill: all, bg: all, ..Default::default() } as *const _ as _, 0, 0);
+            self.ctx.Draw(3, 0);
+            self.ctx.PSSetShaderResources(0, Some(&[None]));
+            self.ctx.OMSetRenderTargets(None, None);
+            self.picture(w, h, &raw)
+        }
+    }
+
+    /// Show what is drawn in `to` enlarged `k` times.
+    pub fn enlarge(&self, to: &Surface, k: f32) -> Result<()> {
+        unsafe {
+            to.visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
+            to.visual.SetTransform2(&windows_numerics::Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 })?;
+            self.dcomp.Commit()
+        }
+    }
+
+    /// One frame of pictures on their way into an icon (`genie` in the shader). Does not wait for the monitor.
+    pub fn genie(&self, to: &mut Surface, size: (u32, u32), all: &[(&Picture, Glass)]) -> Result<()> {
+        unsafe {
+            self.fit(to, size)?;
+            let c = &self.ctx;
+            if let Some(rtv) = &to.rtv {
+                c.ClearRenderTargetView(rtv, &[0.0; 4]);
+            }
+            self.pass(&to.rtv, size, &self.genie);
+            c.OMSetBlendState(&self.blend, None, u32::MAX);
+            for (p, g) in all {
+                c.PSSetShaderResources(0, Some(&[Some(p.0.clone())]));
+                c.UpdateSubresource(&self.cb, 0, None, g as *const _ as _, 0, 0);
+                c.Draw(3, 0);
+            }
+            c.OMSetBlendState(None, None, u32::MAX);
+            c.PSSetShaderResources(0, Some(&[None]));
+            to.swap.Present(0, DXGI_PRESENT(0)).ok()
+        }
+    }
+
+    /// Give `to` buffers of this size.
+    fn fit(&self, to: &mut Surface, size: (u32, u32)) -> Result<()> {
         unsafe {
             if to.size != size || to.rtv.is_none() {
                 self.d2d.SetTarget(None);
@@ -311,17 +420,34 @@ impl Gpu {
                 to.target = Some(target);
                 to.size = size;
             }
+        }
+        Ok(())
+    }
+
+    /// Everything a full-window pass of `shader` needs, but its picture.
+    fn pass(&self, to: &Option<ID3D11RenderTargetView>, size: (u32, u32), shader: &ID3D11PixelShader) {
+        let c = &self.ctx;
+        unsafe {
+            c.OMSetRenderTargets(Some(&[to.clone()]), None);
+            c.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
+            c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            c.VSSetShader(&self.vs, None);
+            c.PSSetShader(shader, None);
+            c.PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
+            c.PSSetSamplers(0, Some(&[Some(self.sampler.clone()), Some(self.fine.clone())]));
+        }
+    }
+
+    /// One frame: the pieces of glass, then whatever `draw` adds with Direct2D. `origin` is the window's screen
+    /// position. `wait` for the monitor, or leave that to the next window drawn in the same frame.
+    pub fn render(&self, to: &mut Surface, size: (u32, u32), origin: (i32, i32), glass: &[Glass], wait: bool, draw: impl FnOnce(&ID2D1DeviceContext, &ID2D1SolidColorBrush)) -> Result<()> {
+        unsafe {
+            self.fit(to, size)?;
             self.shared.posted.store(false, SeqCst);
             // Without a picture the glass falls back to its plain tint.
             let bg = self.backdrop().unwrap_or_default();
             let c = &self.ctx;
-            c.OMSetRenderTargets(Some(&[to.rtv.clone()]), None);
-            c.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
-            c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            c.VSSetShader(&self.vs, None);
-            c.PSSetShader(&self.ps, None);
-            c.PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
-            c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+            self.pass(&to.rtv, size, &self.ps);
             c.PSSetShaderResources(0, Some(&[bg.as_ref().map(|b| b.0.clone())]));
             for (i, g) in glass.iter().enumerate() {
                 let mut g = *g;
