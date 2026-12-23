@@ -140,6 +140,29 @@ impl Ui<'_> {
         unsafe { self.c.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, None, None) };
     }
 
+    /// A round picture.
+    pub fn disc(&self, b: &ID2D1Bitmap, x: f32, y: f32, radius: f32) {
+        unsafe {
+            let k = 2.0 * radius / b.GetSize().width;
+            let at = D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: windows_numerics::Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: x - radius, M32: y - radius } };
+            if let Ok(brush) = self.c.CreateBitmapBrush(b, None, Some(&at)) {
+                self.c.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius }, &brush);
+            }
+        }
+    }
+
+    /// Small text centred below something, on as many lines as fit.
+    pub fn label(&self, t: &str, r: D2D_RECT_F) {
+        let f = &self.fonts.0[Font::Small as usize];
+        unsafe {
+            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            self.text(t, Font::Small, Align::Center, r);
+            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+    }
+
     /// A raised piece of glass on the panel's own: lighter, with light caught on its edge.
     pub fn card(&self, r: D2D_RECT_F, radius: f32) {
         self.ink(if self.light { 0.06 } else { 0.10 });

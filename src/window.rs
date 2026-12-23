@@ -51,7 +51,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
     let sent = matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_POWERBROADCAST | WM_ACTIVATE);
     let posted = matches!(
         msg,
-        WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL | WM_KEYDOWN | WM_TIMER | WM_HOTKEY | WM_CLOSE
+        WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR | WM_TIMER | WM_HOTKEY | WM_CLOSE
     ) || (WM_APP..0xC000).contains(&msg)
         || (msg >= 0xC000 && (msg == shell_hook() || msg == taskbar_created()));
     if sent || posted {

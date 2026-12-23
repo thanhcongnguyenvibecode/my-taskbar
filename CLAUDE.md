@@ -23,7 +23,11 @@ Trên máy người dùng: thanh chạy từ `target\release\my-taskbar.exe` (ch
   Phát hành bản mới là việc người dùng quyết định. Không tự làm.
 - Bộ cài chưa ký số (SmartScreen cảnh báo). OTA chỉ dựa vào HTTPS và SHA-256 do GitHub công bố.
 
+Sau 1.3.0 (chưa phát hành): bảng Start bằng kính, bố cục như Start của Windows 11 (ghim, gần đây, nhóm, người dùng, nguồn).
+Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
+
 **Chưa kiểm chứng**
+- Bảng Start: các mục Ngủ, Khóa, Đăng xuất, Khởi động lại, Tắt máy (**đừng tự bấm khi thử**); gõ tiếng Việt bằng bộ gõ thật.
 - Thông báo Zalo với tin nhắn thật (mới thử bằng cửa sổ giả lập). Người dùng được nhờ xem giúp tên và nội dung có đúng không.
 - Kéo tệp thật vào Illustrator (mới xác nhận Illustrator 2022 nhận tệp ảnh).
 - Bấm các công tắc Wi-Fi, Bluetooth, máy bay, phát Wi-Fi: mới xác nhận đọc đúng trạng thái. **Đừng tự bấm khi thử, sẽ mất mạng.**
@@ -50,8 +54,9 @@ gọi `Bar::handle`, rồi `Bar::frame` nếu có gì cần vẽ. Không có gì
 | `WM_DRAG` (+5) | `system/drop.rs` | Đang kéo gì đó trên thanh |
 | `WM_TOASTS` (+6) | `system/toasts.rs` | Danh sách thông báo đổi |
 | `WM_PRESSED` (+7) | `bar/flight.rs` | Vừa nhấn chuột vào nút thu nhỏ của một cửa sổ |
+| `WM_ENTRIES` (+8) | `system/start.rs` | Danh sách hoặc icon của bảng Start đổi (luồng chỉ sống trong lúc đọc) |
 
-Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (lịch / điều khiển / menu,
+Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (Start / lịch / điều khiển / menu,
 nhận tiêu điểm), `banner` (thông báo, không lấy tiêu điểm), `strip` (dải lấp đáy màn hình, nằm ngay sau cửa sổ lớn),
 `sky` (`bar/flight.rs`: chỉ hiện trong lúc cửa sổ bị hút vào / chui ra khỏi icon, nằm ngay sau `view`, chuột đi xuyên qua; đoạn trong thanh do chính thanh vẽ, trên kính và dưới icon).
 
@@ -86,6 +91,11 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
   trong 1,2 giây (`toasts.rs`) thì trả lại bản gốc: app vừa khởi động có thể trả lời chậm hơn mốc đó ở lần đầu.
 - Thả tệp luôn trả về COPY hoặc LINK, không bao giờ MOVE: MOVE khiến nguồn xóa tệp gốc.
 - Mục `shell:AppsFolder` không nhận thả tệp; `drop.rs` có đường dự phòng qua exe và `ActivateForFile`.
+- Ghim của Start gốc lấy bằng `Export-StartLayout` (PowerShell, ~1 giây) một lần mỗi lần chạy, tới khi người dùng đổi ghim trong bảng: khi đó
+  `%APPDATA%\my-taskbar\start-pins.txt` là bản chính. Nhóm ứng dụng của Windows không đọc được: `group` trong `system/start.rs` đoán theo từ khóa.
+- Icon cho bảng Start xin đúng cỡ, không `BIGGERSIZEOK`: gần 200 icon cỡ 256 px sẽ vượt giới hạn RAM.
+- Phím Win: `system/winkey.rs` nuốt lần nhả phím, gửi Win + phím ảo 0xE8 (đã đăng ký hotkey) rồi mới nhả. Nhờ vậy Start gốc không mở và thanh được quyền
+  lấy tiêu điểm; chỉ `PostMessage` thì `SetForegroundWindow` bị từ chối. Khi cửa sổ chạy quyền quản trị ở trước, hook không nhận phím và Start gốc mở.
 - Trong lúc kéo, Windows có thể không cho đổi tiêu điểm; `raise` khi đó đưa cửa sổ lên trên bằng topmost rồi bỏ topmost.
 
 **Khi làm việc trong phiên trợ lý**
@@ -108,18 +118,20 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `scripts\test\` | Kiểm tra gì |
 |---|---|
 | `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |
+| `start.ps1` | Chụp bảng Start: ghim, cuộn, tìm, menu chuột phải, menu nguồn. Chỉ chạy khi máy rảnh: mất tiêu điểm là bảng đóng |
+| `winkey.ps1` | Phím Win mở / đóng bảng Start, Win+R vẫn nguyên. **Bấm phím thật** vài giây: chỉ chạy khi máy rảnh |
 | `sizes.ps1` | Chụp thanh và các bảng ở 100, 125, 200, 300 % và màn hình thấp |
 | `minimize.ps1` | Đường bay của cửa sổ khi thu nhỏ / mở lại. Mượn chuột 0,2 giây |
 | `desktop.ps1` | Nút "Về màn hình chính". Thu nhỏ mọi cửa sổ trong chốc lát |
 | `notify.ps1` | Thông báo Windows, thông báo app tự vẽ, trả lại bản gốc khi thanh bị giết |
 | `drag.ps1` | Kéo thả thật. **Chiếm chuột** khoảng 15 giây: chỉ chạy khi người dùng không dùng máy (`idle.ps1` cho biết số ms từ lần chạm chuột / phím cuối) |
-| `memory.ps1` | RAM khi mở / đóng bảng 60 lần (thanh phải đang chạy) |
+| `memory.ps1` | RAM khi mở / đóng bảng 60 lần, rồi bảng Start 20 lần (thanh phải đang chạy) |
 | `lifecycle.ps1` | Cài, từ chối bản cập nhật bị sửa, cập nhật, đo, gỡ, trả lại khóa Run. Cần `build-dev.ps1 -Ota`, `release.ps1`, Python và chạy trong Terminal thật |
 
 Kết quả nằm ở `target\test\`. Các script viết cho màn hình 2560x1600 ở 150 % và một icon khay hiện sẵn; vị trí bấm tính từ mép phải của thanh.
 `drag.ps1 -Slot n` chọn icon của ứng dụng thử nếu ảnh `drag.png` cho thấy nó ngắm lệch.
 Chúng tắt thanh đang chạy: nhớ bật lại.
 
-Số đo gần nhất (22/12/2026, Intel UHD, 165 Hz): RAM riêng 54–84 MB, tính cả DLL dùng chung tới khoảng 124 MB; CPU 0,2–1,2 % một nhân khi nền đứng yên, tới khoảng 15 % khi có
+Số đo gần nhất (22/12/2026, Intel UHD, 165 Hz): RAM riêng 54–84 MB (bảng Start mở: 88 MB, đo 23/12/2026), tính cả DLL dùng chung tới khoảng 124 MB; CPU 0,2–1,2 % một nhân khi nền đứng yên, tới khoảng 15 % khi có
 nội dung chuyển động ngay sau thanh (kính phải vẽ lại);
 chuyển tháng khoảng 165 khung/giây.

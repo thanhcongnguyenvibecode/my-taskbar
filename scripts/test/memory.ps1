@@ -9,3 +9,4 @@ function Fast($x){$h=[W]::Input();Send $h 0x200 $x 30;Send $h 0x202 $x 30;Start-
 $r=Rect;$w=$r.r-$r.l
 foreach($k in 1..3){1..10|%{Fast ($w-70);Fast ($w-70);Fast ($w-168);Fast ($w-168)}; Start-Sleep 1; M "after $($k*20) openings" 2}
 BarClick 168; "open $(PanelShown)"; M 'control open' 4; BarClick 168; M 'closed' 6
+$s=$w-40; BarClick $s; Start-Sleep 8; "start open $(PanelShown)"; M 'start open' 4; BarClick $s; 1..20|%{Fast $s;Fast $s}; Start-Sleep 1; M 'after 20 starts' 4; BarClick $s; M 'start open again' 4; BarClick $s; M 'closed' 6

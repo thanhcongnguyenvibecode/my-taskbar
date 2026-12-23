@@ -20,6 +20,14 @@ pub enum Action {
     /// Press a Windows shortcut, for what has no other way in.
     Press(&'static [VIRTUAL_KEY]),
     /// A Settings page or anything else the shell can open.
-    Open(&'static str),
+    Open(String),
+    PowerMenu,
+    /// What can be done with an entry of the Start panel.
+    StartMenu { launch: String, pinned: bool },
+    ToggleStartPin(String),
+    Lock,
+    Sleep,
+    /// What to ask of shutdown.exe.
+    Shutdown(&'static [&'static str]),
     Quit,
 }

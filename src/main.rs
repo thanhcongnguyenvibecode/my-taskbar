@@ -2,7 +2,7 @@
 //! A liquid glass taskbar for Windows. Everything is event driven: with nothing moving, nothing is drawn.
 //!
 //! - `bar`: the bar, its layout and what clicks do
-//! - `panel`: the glass pop-ups (calendar, control centre, menus)
+//! - `panel`: the glass pop-ups (Start, calendar, control centre, menus)
 //! - `render`: Direct3D, the glass shader, the desktop behind it
 //! - `system`: Windows itself (apps, tray icons, volume...), no drawing
 //! - `setup`, `update`: installing and updating
@@ -69,12 +69,14 @@ fn run(still: bool, keep: bool) -> Result<()> {
                 if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     break;
                 }
+                let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     break 'main;
                 }
+                let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
             for e in window::events() {

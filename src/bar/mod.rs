@@ -10,6 +10,8 @@ mod paint;
 mod strip;
 
 use std::collections::{HashMap, HashSet};
+use std::os::windows::process::CommandExt;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -19,7 +21,10 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Power::SetSuspendState;
+use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -28,7 +33,8 @@ use windows::core::*;
 
 use crate::panel::calendar::Calendar;
 use crate::panel::control::Control;
-use crate::panel::menu::{Item, Menu};
+use crate::panel::menu::{self, Item, Menu};
+use crate::panel::start::{self, Start};
 use crate::panel::toasts::Toasts;
 use crate::panel::{Panel, View};
 use crate::render::capture::WM_BACKDROP;
@@ -37,9 +43,10 @@ use crate::render::ui::{Fonts, Ui, light_theme};
 use crate::system::apps::{self, App, Ident};
 use crate::system::controls::WM_CONTROLS;
 use crate::system::drop::{self, WM_DRAG};
+use crate::system::start::{self as entries, WM_ENTRIES};
 use crate::system::toasts::{self, WM_TOASTS};
 use crate::system::tray::{self, WM_TRAY, explorer_tray};
-use crate::system::{autostart, open, press, taskbar, warn};
+use crate::system::{autostart, open, press, taskbar, warn, winkey};
 use crate::update::WM_UPDATE;
 use crate::window::{self, Event};
 use action::Action;
@@ -57,6 +64,7 @@ const CALENDAR: u32 = 1;
 const CONTROL: u32 = 2;
 const MENU: u32 = 3;
 const TOASTS: u32 = 4;
+const START: u32 = 5;
 
 pub struct Bar {
     view: HWND,
@@ -208,6 +216,7 @@ impl Bar {
         tray::start(self.input);
         toasts::start(self.input);
         crate::update::start(self.input);
+        winkey::start(self.input);
         arm_minute(self.input);
         Ok(())
     }
@@ -331,7 +340,7 @@ impl Bar {
             // The glass sees the pill at its widest and the tooltips, plus how far the rims bend light.
             let edge = (SIDE * s * 0.4) as i32;
             // One picture for good: tall enough for the panels too.
-            self.seen = if self.still { RECT { top: (bottom - (560.0 * s) as i32).max(m.top), bottom, ..m } } else { clip(RECT { left: win.left + edge, right: win.right - edge, ..win }, m) };
+            self.seen = if self.still { RECT { top: (bottom - (800.0 * s) as i32).max(m.top), bottom, ..m } } else { clip(RECT { left: win.left + edge, right: win.right - edge, ..win }, m) };
             self.panel.close(); // it was placed for the old layout
         }
         self.place_input();
@@ -414,6 +423,7 @@ impl Bar {
             let _ = ShowWindow(self.view, cmd);
             let _ = ShowWindow(self.input, cmd);
         }
+        winkey::enable(on);
         if let Some(g) = &self.gpu {
             g.pause(!on);
         }
@@ -541,7 +551,7 @@ impl Bar {
                 tray::reload_promoted();
                 self.tray_changed();
             }
-            (Some(Kind::Start), WM_LBUTTONUP) => press(&[VK_LWIN]),
+            (Some(Kind::Start), WM_LBUTTONUP) if open != Some(START) => self.open_start(),
             (Some(Kind::Start), WM_RBUTTONUP) => press(&[VK_LWIN, VK_X]),
             (Some(Kind::Status), WM_LBUTTONUP) if open != Some(CONTROL) => self.open(Box::new(Control::new(self.input)), CONTROL),
             (Some(Kind::Clock), WM_LBUTTONUP) if open != Some(CALENDAR) => self.open(Box::new(Calendar::new()), CALENDAR),
@@ -553,17 +563,38 @@ impl Bar {
         }
     }
 
+    fn open_start(&mut self) {
+        entries::refresh(self.input, (start::ICON * self.s).ceil() as i32);
+        self.open_at(self.middle(), true, Box::new(Start::new()), START);
+    }
+
+    fn middle(&self) -> i32 {
+        (self.monitor.left + self.monitor.right) / 2
+    }
+
+    /// A menu in place of the Start panel, near the mouse but within where the panel was.
+    fn open_start_menu(&mut self, menu: Menu) {
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        let reach = ((start::W - menu::W) / 2.0 * self.s) as i32;
+        self.open_at(p.x.clamp(self.middle() - reach, self.middle() + reach), true, Box::new(menu), MENU);
+    }
+
     /// Open a panel above whatever is under the mouse.
     fn open(&mut self, view: Box<dyn View>, owner: u32) {
-        let Some(gpu) = &self.gpu else { return };
         let kind = self.hit();
         let x = match self.shown.iter().find(|s| Some(s.kind) == kind && s.kind != Kind::Sep) {
             Some(s) => self.left + s.x + s.w / 2.0,
             None => self.mouse.0,
         };
-        // Clear of the icons, which stand taller while the mouse is on them.
-        let up = if kind.is_some_and(Kind::is_icon) { ICON * GROW } else { 0.0 };
-        let at = (self.win.left + x as i32, self.win.top + ((ABOVE - up) * self.s) as i32);
+        self.open_at(self.win.left + x as i32, kind.is_some_and(Kind::is_icon), view, owner);
+    }
+
+    /// `icons`: clear of the icons, which stand taller while the mouse is on them.
+    fn open_at(&mut self, x: i32, icons: bool, view: Box<dyn View>, owner: u32) {
+        let Some(gpu) = &self.gpu else { return };
+        let up = if icons { ICON * GROW } else { 0.0 };
+        let at = (x, self.win.top + ((ABOVE - up) * self.s) as i32);
         match self.panel.open(view, owner, gpu, self.monitor, at, self.s) {
             Ok(()) => {
                 self.look();
@@ -715,7 +746,30 @@ impl Bar {
                 }
             }
             Action::Press(keys) => press(keys),
-            Action::Open(target) => open(target),
+            Action::Open(target) => open(&target),
+            Action::PowerMenu => self.open_start_menu(power_menu()),
+            Action::StartMenu { launch, pinned } => {
+                let (glyph, text) = if pinned { ("\u{E77A}", "Bỏ ghim khỏi Start") } else { ("\u{E718}", "Ghim vào Start") };
+                let rows = vec![Item::Row("\u{E8A7}", "Mở".into(), Action::Open(launch.clone())), Item::Row(glyph, text.into(), Action::ToggleStartPin(launch))];
+                self.open_start_menu(Menu(rows));
+            }
+            Action::ToggleStartPin(launch) => {
+                if let Err(e) = entries::toggle_pin(&launch) {
+                    warn(format!("Không lưu được danh sách ghim: {e}"));
+                }
+                self.open_start();
+            }
+            Action::Lock => {
+                if let Err(e) = unsafe { LockWorkStation() } {
+                    warn(format!("Không khóa được máy: {e}"));
+                }
+            }
+            Action::Sleep => drop(std::thread::spawn(|| unsafe { SetSuspendState(false, false, false) })), // returns after waking up
+            Action::Shutdown(how) => {
+                if let Err(e) = Command::new("shutdown.exe").args(how).creation_flags(CREATE_NO_WINDOW.0).spawn() {
+                    warn(format!("Không thực hiện được: {e}"));
+                }
+            }
             Action::Quit => unsafe { PostQuitMessage(0) },
         }
     }
@@ -751,11 +805,19 @@ impl Bar {
             WM_PRESSED => self.fly_down(HWND(e.w.0 as _)),
             WM_TRAY => self.tray_changed(),
             WM_CONTROLS => self.panel.dirty = true,
+            WM_ENTRIES => self.panel.refresh(),
             WM_UPDATE => (self.dirty, self.panel.dirty) = (true, true),
             WM_LBUTTONDBLCLK => self.double = true,
             WM_MOUSEMOVE => self.mouse_move(&e),
             WM_MOUSELEAVE => self.set_hover(false),
             WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => self.click(e.msg),
+            WM_HOTKEY if e.w.0 == winkey::HOTKEY as usize => {
+                let open = self.panel.owner();
+                self.close_panel();
+                if open != Some(START) {
+                    self.open_start();
+                }
+            }
             WM_HOTKEY | WM_CLOSE => unsafe { PostQuitMessage(0) },
             WM_TIMER if e.w.0 == TIMER_REFRESH => {
                 let _ = unsafe { KillTimer(Some(self.input), TIMER_REFRESH) };
@@ -953,6 +1015,17 @@ fn app_menu(a: &App) -> Menu {
     Menu(rows)
 }
 
+fn power_menu() -> Menu {
+    Menu(vec![
+        Item::Row("\u{F3B1}", "Đăng xuất".into(), Action::Shutdown(&["/l"])),
+        Item::Row("\u{E777}", "Khởi động lại".into(), Action::Shutdown(&["/r", "/t", "0"])),
+        Item::Row("\u{E7E8}", "Tắt máy".into(), Action::Shutdown(&["/s", "/t", "0"])),
+        Item::Line,
+        Item::Row("\u{E708}", "Ngủ".into(), Action::Sleep),
+        Item::Row("\u{E72E}", "Khóa".into(), Action::Lock),
+    ])
+}
+
 fn bar_menu() -> Menu {
     let taskbar = if taskbar::hidden() { "Hiện taskbar Windows" } else { "Ẩn taskbar Windows" };
     let check = if autostart::enabled() { "\u{E73D}" } else { "\u{E739}" };
@@ -965,7 +1038,7 @@ fn bar_menu() -> Menu {
         Item::Update,
         Item::Line,
         Item::Row("\u{E80F}", "Về màn hình chính".into(), Action::ShowDesktop),
-        Item::Row("\u{E713}", "Cài đặt Windows".into(), Action::Open("ms-settings:")),
+        Item::Row("\u{E713}", "Cài đặt Windows".into(), Action::Open("ms-settings:".into())),
         Item::Row("\u{E9D9}", "Task Manager".into(), Action::TaskManager),
     ])
 }

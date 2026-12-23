@@ -5,7 +5,7 @@ use crate::bar::action::Action;
 use crate::render::ui::{Align, BLUE, Font, Ui, rect};
 use crate::update;
 
-const W: f32 = 268.0;
+pub const W: f32 = 268.0;
 const PAD: f32 = 7.0;
 const ROW: f32 = 33.0;
 const LINE: f32 = 11.0;

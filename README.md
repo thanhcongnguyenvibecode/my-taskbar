@@ -10,6 +10,7 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 ## Sử dụng
 
 - **Thoát, trả lại taskbar Windows:** `Ctrl+Alt+Shift+R`, hoặc chuột phải vào chỗ trống trên thanh > Thoát.
+- **Nút Start** hoặc phím Win mở bảng Start bằng kính: ghim, gần đây, ứng dụng theo nhóm, nguồn. Gõ để tìm (không cần dấu), mũi tên và Enter để chọn, chuột phải để ghim / bỏ ghim. Chuột phải vào nút: menu Win+X. Phím Win cũng mở bảng này; `Ctrl+Esc` mở Start của Windows.
 - **Icon ứng dụng:** chuột trái mở / chuyển / thu nhỏ, chuột giữa mở cửa sổ mới, chuột phải ghim, đóng, chọn cửa sổ.
 - **Kéo tệp vào icon:** thả ngay để mở bằng ứng dụng đó, hoặc dừng nửa giây để cửa sổ của nó nổi lên rồi thả vào trong.
 - **Thông báo** của Windows và của Zalo hiện theo kiểu kính; bấm vào vẫn mở đúng nội dung như thông báo gốc. App tự vẽ thông báo khác: thêm vào `SELF_DRAWN` trong `src/system/toasts.rs`.

@@ -1,9 +1,10 @@
 //! The glass pop-ups above the bar. `Panel` is the window: placement, glass, mouse, keyboard, closing. What it shows is
-//! a `View`: `calendar`, `control` or `menu`. A new pop-up only needs a new `View`.
+//! a `View`: `start`, `calendar`, `control` or `menu`. A new pop-up only needs a new `View`.
 
 pub mod calendar;
 pub mod control;
 pub mod menu;
+pub mod start;
 pub mod toasts;
 
 use windows::Win32::Foundation::*;
@@ -30,6 +31,10 @@ pub trait View {
     fn size(&self) -> (f32, f32);
     fn paint(&self, ui: &mut Ui);
     fn click(&mut self, id: u32) -> Outcome;
+    /// What the right button does on `_id`.
+    fn menu(&self, _id: u32) -> Option<Action> {
+        None
+    }
     /// Corner radius.
     fn radius(&self) -> f32 {
         20.0
@@ -45,6 +50,16 @@ pub trait View {
         0.0
     }
     fn wheel(&mut self, _up: bool) {}
+    /// A character was typed. Returns whether it was of use; then Enter presses button 0.
+    fn typed(&mut self, _c: char) -> bool {
+        false
+    }
+    /// Where key `_k` leads from button `_from`. `None`: to the next or previous one.
+    fn step(&mut self, _from: Option<u32>, _k: VIRTUAL_KEY) -> Option<u32> {
+        None
+    }
+    /// What it shows changed in the background.
+    fn refresh(&mut self) {}
     /// Is something moving, so that the next frame is needed too?
     fn moving(&self) -> bool {
         false
@@ -72,12 +87,14 @@ pub struct Panel {
     hits: Vec<(windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, u32)>,
     hover: Option<u32>,
     sliding: Option<u32>,
+    /// Wheel movement short of a notch: touchpads send many small ones.
+    turn: i32,
 }
 
 impl Panel {
     pub fn new(passive: bool) -> Result<Panel> {
         let hwnd = window::create(WS_EX_NOREDIRECTIONBITMAP | if passive { WS_EX_NOACTIVATE } else { Default::default() })?;
-        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], hover: None, sliding: None })
+        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], hover: None, sliding: None, turn: 0 })
     }
 
     pub fn owner(&self) -> Option<u32> {
@@ -97,7 +114,7 @@ impl Panel {
         let left = (x - pw / 2).min(monitor.right - pw + slack).max(monitor.left - slack);
         let bottom = y - (GAP * s) as i32 + (EDGE * s) as i32;
         self.rect = RECT { left, top: bottom - ph, right: left + pw, bottom };
-        (self.s, self.owner, self.hover, self.sliding) = (s, owner, None, None);
+        (self.s, self.owner, self.hover, self.sliding, self.turn) = (s, owner, None, None, 0);
         self.surface = Some(gpu.surface(self.hwnd)?);
         self.view = Some(view);
         self.dirty = true;
@@ -147,6 +164,13 @@ impl Panel {
             if !self.passive {
                 let _ = SetForegroundWindow(self.hwnd);
             }
+        }
+    }
+
+    pub fn refresh(&mut self) {
+        if let Some(v) = &mut self.view {
+            v.refresh();
+            self.dirty = true;
         }
     }
 
@@ -249,10 +273,27 @@ impl Panel {
                     return self.press(id);
                 }
             }
-            WM_MOUSEWHEEL => {
-                view.wheel((e.w.0 >> 16) as i16 > 0);
-                self.dirty = true;
+            WM_RBUTTONUP => {
+                let id = self.hits.iter().rev().find(|h| inside(&h.0, x, y)).map(|h| h.1)?;
+                let action = view.menu(id)?;
+                self.close();
+                return Some(action);
             }
+            WM_MOUSEWHEEL => {
+                self.turn += (e.w.0 >> 16) as i16 as i32;
+                let notches = self.turn / WHEEL_DELTA as i32;
+                self.turn %= WHEEL_DELTA as i32;
+                (0..notches.abs()).for_each(|_| view.wheel(notches > 0));
+                if notches != 0 {
+                    // Something else is under the mouse now.
+                    (self.hover, self.dirty) = (None, true);
+                }
+            }
+            WM_CHAR => match char::from_u32(e.w.0 as u32) {
+                Some(c) if view.typed(c) => (self.hover, self.dirty) = (Some(0), true),
+                Some(' ') => return self.hover.filter(|id| !view.slides(*id)).and_then(|id| self.press(id)),
+                _ => {}
+            },
             WM_KEYDOWN => return self.key(VIRTUAL_KEY(e.w.0 as u16)),
             // Late news from an earlier opening do not count: check who is in front now.
             WM_ACTIVATE if self.shown && !self.passive && e.w.0 as u32 & 0xFFFF == WA_INACTIVE && unsafe { GetForegroundWindow() } != self.hwnd => self.close(),
@@ -261,7 +302,7 @@ impl Panel {
         None
     }
 
-    /// Arrows or Tab walk through the buttons, Enter presses, left and right move a slider, Esc closes.
+    /// Arrows or Tab walk through the buttons, Enter or Space (`WM_CHAR`) presses, left and right move a slider, Esc closes.
     fn key(&mut self, k: VIRTUAL_KEY) -> Option<Action> {
         let view = self.view.as_mut()?;
         let slider = self.hover.filter(|id| view.slides(*id));
@@ -272,6 +313,7 @@ impl Panel {
                 let step = if k == VK_RIGHT { 0.05 } else { -0.05 };
                 view.slide(id, (view.position(id) + step).clamp(0.0, 1.0));
             }
+            _ if let Some(id) = view.step(self.hover, k) => self.hover = Some(id),
             (VK_DOWN | VK_RIGHT | VK_TAB | VK_UP | VK_LEFT, _) if !self.hits.is_empty() => {
                 let n = self.hits.len();
                 let now = self.hits.iter().position(|h| Some(h.1) == self.hover);
@@ -283,7 +325,7 @@ impl Panel {
                 };
                 self.hover = Some(self.hits[next].1);
             }
-            (VK_RETURN | VK_SPACE, None) => return self.hover.and_then(|id| self.press(id)),
+            (VK_RETURN, None) => return self.hover.and_then(|id| self.press(id)),
             _ => return None,
         }
         self.dirty = true;

@@ -146,7 +146,7 @@ impl View for Calendar {
             PREVIOUS => self.go(-1),
             NEXT => self.go(1),
             NOTIFICATIONS => return Outcome::Do(Action::Press(&[VK_LWIN, VK_N])),
-            SETTINGS => return Outcome::Do(Action::Open("ms-settings:dateandtime")),
+            SETTINGS => return Outcome::Do(Action::Open("ms-settings:dateandtime".into())),
             _ => {
                 let now = Calendar::new();
                 let by = (now.year * 12 + now.month) - (self.year * 12 + self.month);

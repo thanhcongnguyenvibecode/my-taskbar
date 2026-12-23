@@ -116,6 +116,13 @@ pub fn release_unused(dev: &ID3D11Device, ctx: &ID3D11DeviceContext) {
     }
 }
 
+/// From premultiplied BGRA.
+pub fn bitmap(c: &ID2D1DeviceContext, w: u32, h: u32, px: &[u8]) -> Result<ID2D1Bitmap1> {
+    let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+    let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+    unsafe { c.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as _), w * 4, &props) }
+}
+
 impl Gpu {
     /// `still`: capture one frame, then stop (the windows stay visible in screenshots).
     pub fn new(notify: HWND, monitor: HMONITOR, still: bool) -> Result<Gpu> {
@@ -181,9 +188,7 @@ impl Gpu {
 
     /// A bitmap from premultiplied BGRA pixels.
     pub fn bitmap(&self, w: u32, h: u32, px: &[u8]) -> Result<ID2D1Bitmap1> {
-        let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
-        let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
-        unsafe { self.d2d.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as _), w * 4, &props) }
+        bitmap(&self.d2d, w, h, px)
     }
 
     pub fn surface(&self, hwnd: HWND) -> Result<Surface> {

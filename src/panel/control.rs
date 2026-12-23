@@ -254,29 +254,29 @@ impl View for Control {
             // What this PC does not let us switch leads to its page, which says why.
             AIRPLANE => match s.airplane {
                 Some(on) => return self.toggle(Command::Airplane(!on)),
-                None => Action::Open("ms-settings:network-airplanemode"),
+                None => Action::Open("ms-settings:network-airplanemode".into()),
             },
             HOTSPOT => match s.hotspot {
                 Some(on) => return self.toggle(Command::Hotspot(!on)),
-                None => Action::Open("ms-settings:network-mobilehotspot"),
+                None => Action::Open("ms-settings:network-mobilehotspot".into()),
             },
             NIGHT => match s.night {
                 Some(on) => return self.toggle(Command::Night(!on)),
-                None => Action::Open("ms-settings:nightlight"),
+                None => Action::Open("ms-settings:nightlight".into()),
             },
             // Windows has no way for programs to switch this one.
-            SAVER => Action::Open("ms-settings:batterysaver"),
-            VPN => Action::Open("ms-settings:network-vpn"),
+            SAVER => Action::Open("ms-settings:batterysaver".into()),
+            VPN => Action::Open("ms-settings:network-vpn".into()),
             PROJECT => Action::Press(&[VK_LWIN, VK_P]),
             CAST => Action::Press(&[VK_LWIN, VK_K]),
-            SHARE => Action::Open("ms-settings:crossdevice"),
+            SHARE => Action::Open("ms-settings:crossdevice".into()),
             CAPTIONS => Action::Press(&[VK_LWIN, VK_LCONTROL, VK_L]),
-            ACCESS => Action::Open("ms-settings:easeofaccess"),
-            NETWORKS => Action::Open(if s.wifi.is_some() { "ms-settings:network-wifi" } else { "ms-settings:network-status" }),
-            DEVICES => Action::Open("ms-settings:bluetooth"),
+            ACCESS => Action::Open("ms-settings:easeofaccess".into()),
+            NETWORKS => Action::Open(if s.wifi.is_some() { "ms-settings:network-wifi" } else { "ms-settings:network-status" }.into()),
+            DEVICES => Action::Open("ms-settings:bluetooth".into()),
             OUTPUT => Action::Press(&[VK_LWIN, VK_LCONTROL, VK_V]),
-            BATTERY => Action::Open("ms-settings:powersleep"),
-            SETTINGS => Action::Open("ms-settings:"),
+            BATTERY => Action::Open("ms-settings:powersleep".into()),
+            SETTINGS => Action::Open("ms-settings:".into()),
             _ => return Outcome::Keep,
         })
     }

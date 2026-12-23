@@ -4,10 +4,12 @@ pub mod apps;
 pub mod autostart;
 pub mod controls;
 pub mod drop;
+pub mod start;
 pub mod switches;
 pub mod taskbar;
 pub mod toasts;
 pub mod tray;
+pub mod winkey;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;

@@ -179,24 +179,32 @@ pub fn load_pins() -> Vec<App> {
     out
 }
 
-fn read_link(path: &std::path::Path) -> Option<App> {
+/// A shortcut, and the file it names (or nothing).
+fn load_link(path: &std::path::Path) -> Option<(IShellLinkW, String)> {
     if !path.extension()?.eq_ignore_ascii_case("lnk") {
         return None;
     }
-    let full = path.to_str()?;
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(full), STGM_READ).ok()?;
+        link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(path), STGM_READ).ok()?;
         let mut b = [0u16; 1024];
         let _ = link.GetPath(&mut b, std::ptr::null_mut(), 0);
-        let mut exe = String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]);
-        let aumid = link.cast::<IPropertyStore>().map(|s| aumid_of(&s)).unwrap_or_default();
-        // File Explorer's own shortcut names no exe, and its windows carry no AUMID.
-        if exe.is_empty() && aumid.eq_ignore_ascii_case("Microsoft.Windows.Explorer") {
-            exe = format!(r"{}\explorer.exe", std::env::var("SystemRoot").unwrap_or_default());
-        }
-        Some(pin(path.file_stem()?.to_string_lossy().into(), Ident::new(&aumid, &exe), full.into()))
+        Some((link, String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)])))
     }
+}
+
+pub fn link_target(path: &std::path::Path) -> Option<String> {
+    load_link(path).map(|l| l.1)
+}
+
+fn read_link(path: &std::path::Path) -> Option<App> {
+    let (link, mut exe) = load_link(path)?;
+    let aumid = link.cast::<IPropertyStore>().map(|s| aumid_of(&s)).unwrap_or_default();
+    // File Explorer's own shortcut names no exe, and its windows carry no AUMID.
+    if exe.is_empty() && aumid.eq_ignore_ascii_case("Microsoft.Windows.Explorer") {
+        exe = format!(r"{}\explorer.exe", std::env::var("SystemRoot").unwrap_or_default());
+    }
+    Some(pin(path.file_stem()?.to_string_lossy().into(), Ident::new(&aumid, &exe), path.to_str()?.into()))
 }
 
 /// Window identities, looked up once per window.
@@ -261,36 +269,49 @@ pub fn load_icon(d2d: &ID2D1DeviceContext, wic: &IWICImagingFactory, app: &App, 
 
 /// Icon of anything the shell can name.
 pub fn shell_icon(d2d: &ID2D1DeviceContext, wic: &IWICImagingFactory, name: &str, px: i32) -> Option<ID2D1Bitmap> {
+    let bmp = shell_picture(wic, name, px, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)?;
+    unsafe { d2d.CreateBitmapFromWicBitmap(&bmp, None) }.ok().and_then(|b| b.cast().ok())
+}
+
+pub fn shell_picture(wic: &IWICImagingFactory, name: &str, px: i32, how: SIIGBF) -> Option<IWICBitmapSource> {
     unsafe {
-        let hbm = shell_item::<IShellItemImageFactory>(name).ok()?.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let hbm = shell_item::<IShellItemImageFactory>(name).ok()?.GetImage(SIZE { cx: px, cy: px }, how).ok()?;
         // The shell hands out straight alpha; Direct2D wants it premultiplied, or curved edges come out jagged.
         let bmp = wic.CreateBitmapFromHBITMAP(hbm, HPALETTE::default(), WICBitmapUseAlpha);
         let _ = DeleteObject(hbm.into());
-        let bmp = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &bmp.ok()?).ok()?;
-        d2d.CreateBitmapFromWicBitmap(&bmp, None).ok().and_then(|b| b.cast().ok())
+        WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &bmp.ok()?).ok()
     }
 }
 
-/// The Start menu entry called `name`, as a name for the shell. Looking takes a while: not for the main thread.
+fn item_name(i: &IShellItem, form: SIGDN) -> Option<String> {
+    unsafe {
+        let p = i.GetDisplayName(form).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        s
+    }
+}
+
+/// What Explorer calls something the shell can name.
+pub fn display_name(path: &str) -> Option<String> {
+    item_name(&shell_item(path).ok()?, SIGDN_NORMALDISPLAY)
+}
+
+/// Every Start menu entry: what it is called, and its name for the shell. Looking takes a while: not for the main thread.
+pub fn installed_apps() -> impl Iterator<Item = (String, String)> {
+    let all = unsafe { shell_item::<IShellItem>("shell:AppsFolder").and_then(|f| f.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems)) }.ok();
+    std::iter::from_fn(move || {
+        let mut one = [None];
+        unsafe { all.as_ref()?.Next(&mut one, None) }.ok()?;
+        one[0].take()
+    })
+    .filter_map(|i| Some((item_name(&i, SIGDN_NORMALDISPLAY)?, apps_folder(&item_name(&i, SIGDN_PARENTRELATIVEPARSING)?))))
+}
+
+/// The Start menu entry called `name`, as a name for the shell. Not for the main thread either.
 pub fn installed(name: &str) -> Option<String> {
     static KNOWN: std::sync::Mutex<Option<HashMap<String, Option<String>>>> = std::sync::Mutex::new(None);
-    let find = || unsafe {
-        let all: IEnumShellItems = shell_item::<IShellItem>("shell:AppsFolder").ok()?.BindToHandler(None, &BHID_EnumItems).ok()?;
-        let text = |i: &IShellItem, form| {
-            let p = i.GetDisplayName(form).ok()?;
-            let s = p.to_string().ok();
-            CoTaskMemFree(Some(p.0 as _));
-            s
-        };
-        loop {
-            let mut one = [None];
-            all.Next(&mut one, None).ok()?;
-            let item = one[0].take()?;
-            if text(&item, SIGDN_NORMALDISPLAY)?.eq_ignore_ascii_case(name) {
-                return Some(apps_folder(&text(&item, SIGDN_PARENTRELATIVEPARSING)?));
-            }
-        }
-    };
+    let find = || installed_apps().find(|a| a.0.eq_ignore_ascii_case(name)).map(|a| a.1);
     KNOWN.lock().unwrap().get_or_insert_default().entry(name.to_owned()).or_insert_with(find).clone()
 }
 
