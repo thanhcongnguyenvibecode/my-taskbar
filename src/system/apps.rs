@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1DeviceContext};
@@ -15,6 +16,11 @@ use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
+
+use super::tray::Image;
+
+/// Posted to the bar when `loaded` has something.
+pub const WM_ICONS: u32 = WM_APP + 10;
 
 /// What identifies an app: its AppUserModelID and/or its executable (both lowercase, empty = unknown).
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -38,6 +44,14 @@ impl Ident {
     }
 }
 
+#[derive(Clone)]
+pub enum Icon {
+    Unknown,
+    /// Being read, at this size.
+    Asked(i32),
+    Known(Option<ID2D1Bitmap>),
+}
+
 pub struct App {
     pub id: Ident,
     pub name: String,
@@ -46,7 +60,7 @@ pub struct App {
     pub pinned: bool,
     /// Front-most first.
     pub windows: Vec<HWND>,
-    pub icon: Option<ID2D1Bitmap>,
+    pub icon: Icon,
     pub bounce: Option<std::time::Instant>,
 }
 
@@ -145,7 +159,7 @@ fn pins_file() -> PathBuf {
 }
 
 fn pin(name: String, id: Ident, launch: String) -> App {
-    App { id, name, launch, pinned: true, windows: vec![], icon: None, bounce: None }
+    App { id, name, launch, pinned: true, windows: vec![], icon: Icon::Unknown, bounce: None }
 }
 
 /// One pin per line: name, aumid, exe, launch, separated by tabs.
@@ -260,11 +274,49 @@ pub fn refresh(apps: &mut Vec<App>, idents: &mut Idents) {
     apps.retain(|a| a.pinned || !a.windows.is_empty());
 }
 
-/// The app's shell icon at `px`, straight into a Direct2D bitmap.
-pub fn load_icon(d2d: &ID2D1DeviceContext, wic: &IWICImagingFactory, app: &App, px: i32) -> Option<ID2D1Bitmap> {
-    let folder = apps_folder(&app.id.aumid);
-    let sources = [if app.id.aumid.is_empty() { "" } else { &folder }, &app.id.exe, &app.launch];
-    sources.into_iter().filter(|s| !s.is_empty()).find_map(|s| shell_icon(d2d, wic, s, px))
+type Loaded = (Ident, i32, Option<Image>);
+static LOADED: Mutex<Vec<Loaded>> = Mutex::new(vec![]);
+
+/// Icons read since the last call.
+pub fn loaded() -> Vec<Loaded> {
+    std::mem::take(&mut LOADED.lock().unwrap())
+}
+
+/// Read the shell icons of the `apps` that have none yet, at `px`, and tell `bar` about each. One can take 80 ms, so not
+/// on this thread: a new app shows up while things are moving.
+pub fn load_icons(bar: HWND, apps: &mut [App], px: i32) {
+    let mut all = vec![];
+    for a in apps.iter_mut().filter(|a| matches!(a.icon, Icon::Unknown)) {
+        a.icon = Icon::Asked(px);
+        let folder = if a.id.aumid.is_empty() { String::new() } else { apps_folder(&a.id.aumid) };
+        all.push((a.id.clone(), [folder, a.id.exe.clone(), a.launch.clone()]));
+    }
+    if all.is_empty() {
+        return;
+    }
+    let bar = bar.0 as isize;
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let wic = CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER);
+        for (id, sources) in all {
+            let read = |wic| sources.iter().filter(|s| !s.is_empty()).find_map(|s| pixels(&shell_picture(wic, s, px, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)?));
+            let image = wic.as_ref().ok().and_then(read);
+            LOADED.lock().unwrap().push((id, px, image));
+            let _ = PostMessageW(Some(HWND(bar as _)), WM_ICONS, WPARAM(0), LPARAM(0));
+        }
+        drop(wic);
+        CoUninitialize();
+    });
+}
+
+pub fn pixels(p: &IWICBitmapSource) -> Option<Image> {
+    let (mut w, mut h) = (0, 0);
+    unsafe {
+        p.GetSize(&mut w, &mut h).ok()?;
+        let mut px = vec![0; (w * h * 4) as usize];
+        p.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
+        Some(Image { w, h, px })
+    }
 }
 
 /// Icon of anything the shell can name.

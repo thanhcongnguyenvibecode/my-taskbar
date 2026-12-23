@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::*;
 
 use super::gpu::release_unused;
+use crate::system::screenshot;
 
 /// Posted to the bar when the backdrop changed.
 pub const WM_BACKDROP: u32 = WM_APP + 1;
@@ -26,12 +27,12 @@ const SIG_MIP: u32 = 3;
 
 #[derive(Clone)]
 pub struct Bg {
-    /// Full size, openable by other devices.
+    /// Half size, openable by other devices: the glass blurs it anyway, and it is a quarter of the memory and work.
     pub tex: ID3D11Texture2D,
     pub rect: RECT,
-    /// Counts the pictures copied into `tex`.
+    /// Counts the different pictures copied into `tex`.
     pub version: u64,
-    /// The same with a mip chain, whose level `SIG_MIP` is read back through `sig`.
+    /// The full one with a mip chain, whose level `SIG_MIP` is read back through `sig`.
     mips: ID3D11Texture2D,
     srv: ID3D11ShaderResourceView,
     sig: ID3D11Texture2D,
@@ -42,6 +43,8 @@ pub struct Wanted {
     pub rect: RECT,
     pub paused: bool,
     pub stop: bool,
+    /// Look even if nothing changed.
+    pub again: bool,
 }
 
 /// State shared with the capture thread.
@@ -51,6 +54,8 @@ pub struct Shared {
     pub wake: Condvar,
     pub bg: Mutex<Option<Bg>>,
     pub posted: AtomicBool,
+    /// Where the picture changed since somebody asked, on the screen.
+    pub changed: Mutex<RECT>,
 }
 
 pub struct Capture {
@@ -80,11 +85,8 @@ impl Capture {
                 if w.stop {
                     return;
                 }
-                if w.rect != rect {
-                    // Only a new duplication hands out the whole image on a static desktop.
-                    dup = None;
-                    rect = w.rect;
-                }
+                let again = std::mem::take(&mut w.again);
+                (rect, fresh) = (w.rect, fresh && w.rect == rect && !again);
             }
             let Some(d) = &dup else {
                 held = false;
@@ -107,35 +109,62 @@ impl Capture {
             };
             match got {
                 Ok(()) => held = true,
-                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                    if !fresh {
+                        // Only a new duplication hands out an image while the desktop does not change.
+                        dup = None;
+                    }
+                    continue;
+                }
                 Err(_) => {
                     dup = None;
                     std::thread::sleep(Duration::from_millis(250));
                     continue;
                 }
             }
+            // Something else may have been asked for while waiting. Every frame holds the whole screen, so this one will do.
+            let now = self.shared.wanted.lock().unwrap().rect;
+            (rect, fresh) = (now, fresh && now == rect);
             // The first frame of a duplication can be an empty one, with no present time.
-            if info.LastPresentTime != 0 && (!fresh || touches(d, &info, &mut meta, &rect)) {
-                if let Ok(new) = self.copy(res.unwrap(), rect) {
-                    // Our own Present marks the bar's area dirty too, even though the bar is not in the picture:
-                    // without this comparison every frame drawn would ask for the next one, forever.
-                    let changed = !fresh || new != sig;
+            if info.LastPresentTime != 0 && !screenshot::seen() && (!fresh || touches(d, &info, &mut meta, &rect)) {
+                // Our own Present marks the bar's area dirty too, even though the bar is not in the picture:
+                // without comparing, every frame drawn would ask for the next one, forever.
+                if let Ok((new, bg)) = self.copy(res.unwrap(), rect) {
+                    let changed = if fresh { difference(&sig, &new, &rect) } else { Some(rect) };
                     sig = new;
                     fresh = true;
-                    if changed && !self.shared.posted.swap(true, SeqCst) {
-                        let _ = unsafe { PostMessageW(Some(HWND(self.notify as _)), WM_BACKDROP, WPARAM(0), LPARAM(0)) };
+                    if let Some(r) = changed {
+                        self.publish(bg, r);
                     }
                     if self.still {
                         return;
                     }
                 }
             }
-            std::thread::sleep(FRAME);
+            // A new wish cuts the pause short.
+            let w = self.shared.wanted.lock().unwrap();
+            drop(self.shared.wake.wait_timeout_while(w, FRAME, |w| w.rect == rect && !w.paused && !w.stop));
         }
     }
 
-    /// Copy `rect` into the backdrop texture; returns its small signature image.
-    fn copy(&self, res: IDXGIResource, rect: RECT) -> Result<Vec<u8>> {
+    fn publish(&self, bg: Bg, changed: RECT) {
+        let new = bg.version == 1;
+        let old = self.shared.bg.lock().unwrap().replace(bg);
+        if new && old.is_some() {
+            drop(old);
+            release_unused(&self.dev, &self.ctx);
+        }
+        {
+            let mut all = self.shared.changed.lock().unwrap();
+            *all = if *all == RECT::default() { changed } else { union(*all, changed) };
+        }
+        if !self.shared.posted.swap(true, SeqCst) {
+            let _ = unsafe { PostMessageW(Some(HWND(self.notify as _)), WM_BACKDROP, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    /// Copy `rect` into the backdrop texture; returns its small signature image, and what to publish if that is new.
+    fn copy(&self, res: IDXGIResource, rect: RECT) -> Result<(Vec<u8>, Bg)> {
         unsafe {
             let src: ID3D11Texture2D = res.cast()?;
             let current = self.shared.bg.lock().unwrap().clone().filter(|b| b.rect == rect);
@@ -146,7 +175,7 @@ impl Capture {
                     let desc = D3D11_TEXTURE2D_DESC {
                         Width: (rect.right - rect.left) as u32,
                         Height: (rect.bottom - rect.top) as u32,
-                        MipLevels: 5,
+                        MipLevels: SIG_MIP + 1,
                         ArraySize: 1,
                         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
@@ -164,7 +193,7 @@ impl Capture {
                         MiscFlags: 0,
                         ..desc
                     };
-                    let shared = D3D11_TEXTURE2D_DESC { MipLevels: 1, MiscFlags: D3D11_RESOURCE_MISC_SHARED.0 as u32, ..desc };
+                    let shared = D3D11_TEXTURE2D_DESC { Width: (desc.Width / 2).max(1), Height: (desc.Height / 2).max(1), MipLevels: 1, MiscFlags: D3D11_RESOURCE_MISC_SHARED.0 as u32, ..desc };
                     self.dev.CreateTexture2D(&desc, None, Some(&mut mips))?;
                     self.dev.CreateTexture2D(&shared, None, Some(&mut tex))?;
                     self.dev.CreateTexture2D(&small, None, Some(&mut sig))?;
@@ -175,9 +204,9 @@ impl Capture {
             };
             let o = self.output.GetDesc()?.DesktopCoordinates;
             let b = D3D11_BOX { left: (rect.left - o.left) as u32, top: (rect.top - o.top) as u32, right: (rect.right - o.left) as u32, bottom: (rect.bottom - o.top) as u32, front: 0, back: 1 };
-            self.ctx.CopySubresourceRegion(&bg.tex, 0, 0, 0, 0, &src, 0, Some(&b));
             self.ctx.CopySubresourceRegion(&bg.mips, 0, 0, 0, 0, &src, 0, Some(&b));
             self.ctx.GenerateMips(&bg.srv);
+            self.ctx.CopySubresourceRegion(&bg.tex, 0, 0, 0, 0, &bg.mips, 1, None);
             self.ctx.CopySubresourceRegion(&bg.sig, 0, 0, 0, 0, &bg.mips, SIG_MIP, None);
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             // Waits for the GPU, so `tex` is complete too before anyone is told about it.
@@ -185,15 +214,27 @@ impl Capture {
             let (w, h) = (((rect.right - rect.left) >> SIG_MIP).max(1) as usize, ((rect.bottom - rect.top) >> SIG_MIP).max(1) as usize);
             let sig = (0..h).flat_map(|y| std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w * 4)).copied().collect();
             self.ctx.Unmap(&bg.sig, 0);
-            let new = bg.version == 1;
-            let old = self.shared.bg.lock().unwrap().replace(bg);
-            if new && old.is_some() {
-                drop(old);
-                release_unused(&self.dev, &self.ctx);
-            }
-            Ok(sig)
+            Ok((sig, bg))
         }
     }
+}
+
+pub fn union(a: RECT, b: RECT) -> RECT {
+    RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
+}
+
+/// The part of the screen in which two signature images of `rect` differ.
+fn difference(a: &[u8], b: &[u8], rect: &RECT) -> Option<RECT> {
+    let row = ((rect.right - rect.left) >> SIG_MIP).max(1) as usize * 4;
+    let mut out: Option<RECT> = None;
+    for (y, (a, b)) in a.chunks(row).zip(b.chunks(row)).enumerate().filter(|(_, (a, b))| a != b) {
+        let first = a.iter().zip(b).position(|(a, b)| a != b).unwrap_or(0);
+        let last = a.iter().zip(b).rposition(|(a, b)| a != b).unwrap_or(0);
+        let px = |cell: usize| (cell as i32) << SIG_MIP;
+        let r = RECT { left: rect.left + px(first / 4), top: rect.top + px(y), right: rect.left + px(last / 4 + 1), bottom: rect.top + px(y + 1) };
+        out = Some(out.map_or(r, |o| union(o, r)));
+    }
+    out
 }
 
 /// Did this frame change anything inside `rect`? (Rects are relative to the output; ours starts at 0,0.)
@@ -212,5 +253,22 @@ fn touches(d: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO, buf: &mut
         let moves = buf.as_mut_ptr() as *mut DXGI_OUTDUPL_MOVE_RECT;
         d.GetFrameMoveRects(bytes, moves, &mut used).is_err()
             || std::slice::from_raw_parts(moves, used as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>()).iter().any(|m| hit(&m.DestinationRect))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn difference_is_placed_on_the_screen() {
+        // 4 x 3 cells of 8 px.
+        let rect = RECT { left: 100, top: 50, right: 132, bottom: 74 };
+        let a = vec![0u8; 4 * 3 * 4];
+        assert_eq!(difference(&a, &a, &rect), None);
+        let mut b = a.clone();
+        b[4 + 2] = 1; // row 0, cell 1
+        b[2 * 16 + 8] = 1; // row 2, cell 2
+        assert_eq!(difference(&a, &b, &rect), Some(RECT { left: 108, top: 50, right: 124, bottom: 74 }));
     }
 }

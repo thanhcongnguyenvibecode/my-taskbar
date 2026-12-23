@@ -1,6 +1,9 @@
 //! Text and shapes in one consistent style, for the bar and the panels. Panels also get hit testing: what `button`
 //! draws is what the mouse can press.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -8,7 +11,7 @@ use windows::Win32::System::Registry::*;
 use windows::core::*;
 use windows_numerics::Vector2;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Font {
     Body,
     Bold,
@@ -18,14 +21,30 @@ pub enum Font {
     SmallGlyph,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Align {
     Left,
     Center,
     Right,
 }
 
-pub struct Fonts([IDWriteTextFormat; 6]);
+pub struct Fonts {
+    all: [IDWriteTextFormat; 6],
+    dw: IDWriteFactory,
+    /// Text already laid out. Doing that again in every frame is most of what drawing a panel costs the processor.
+    done: RefCell<HashMap<Text, IDWriteTextLayout>>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct Text {
+    text: String,
+    font: Font,
+    align: Align,
+    /// Several lines from the top, instead of one in the middle.
+    wrap: bool,
+    /// In quarters, so that rounding while something moves does not make a new one.
+    size: (i32, i32),
+}
 
 impl Fonts {
     pub fn new(dw: &IDWriteFactory, scale: f32) -> Result<Fonts> {
@@ -39,14 +58,44 @@ impl Fonts {
         };
         // The same code points exist in this font on Windows 10 and 11.
         let (text, glyph) = (w!("Segoe UI"), w!("Segoe MDL2 Assets"));
-        Ok(Fonts([
+        let all = [
             make(text, 13.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             make(text, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
             make(text, 17.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
             make(text, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             make(glyph, 15.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             make(glyph, 10.0, DWRITE_FONT_WEIGHT_NORMAL)?,
-        ]))
+        ];
+        Ok(Fonts { all, dw: dw.clone(), done: Default::default() })
+    }
+
+    fn layout(&self, t: &str, font: Font, align: Align, wrap: bool, r: &D2D_RECT_F) -> Result<IDWriteTextLayout> {
+        let quarters = |v: f32| (v.max(0.0) * 4.0).round() as i32;
+        let key = Text { text: t.into(), font, align, wrap, size: (quarters(r.right - r.left), quarters(r.bottom - r.top)) };
+        let mut done = self.done.borrow_mut();
+        if let Some(l) = done.get(&key) {
+            return Ok(l.clone());
+        }
+        let text: Vec<u16> = t.encode_utf16().collect();
+        let l = unsafe {
+            let l = self.dw.CreateTextLayout(&text, &self.all[font as usize], key.size.0 as f32 / 4.0, key.size.1 as f32 / 4.0)?;
+            l.SetTextAlignment(match align {
+                Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+                Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            })?;
+            if wrap {
+                l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+                l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+            }
+            l
+        };
+        // More than any panel shows: old ones have piled up.
+        if done.len() >= 400 {
+            done.clear();
+        }
+        done.insert(key, l.clone());
+        Ok(l)
     }
 }
 
@@ -74,7 +123,7 @@ pub struct Ui<'a> {
 fn paragraph(dw: &IDWriteFactory, fonts: &Fonts, t: &str, font: Font, w: f32, h: f32) -> Result<IDWriteTextLayout> {
     let t: Vec<u16> = t.encode_utf16().collect();
     unsafe {
-        let l = dw.CreateTextLayout(&t, &fonts.0[font as usize], w, h)?;
+        let l = dw.CreateTextLayout(&t, &fonts.all[font as usize], w, h)?;
         l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
         l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
         l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
@@ -93,7 +142,7 @@ pub fn text_width(dw: &IDWriteFactory, fonts: &Fonts, t: &str, font: Font) -> f3
     let t: Vec<u16> = t.encode_utf16().collect();
     let mut m = DWRITE_TEXT_METRICS::default();
     unsafe {
-        if let Ok(l) = dw.CreateTextLayout(&t, &fonts.0[font as usize], 9999.0, 99.0) {
+        if let Ok(l) = dw.CreateTextLayout(&t, &fonts.all[font as usize], 9999.0, 99.0) {
             let _ = l.GetMetrics(&mut m);
         }
     }
@@ -116,16 +165,12 @@ impl Ui<'_> {
     }
 
     pub fn text(&self, t: &str, font: Font, align: Align, r: D2D_RECT_F) {
-        let t: Vec<u16> = t.encode_utf16().collect();
-        let f = &self.fonts.0[font as usize];
-        let a = match align {
-            Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
-            Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-            Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
-        };
-        unsafe {
-            let _ = f.SetTextAlignment(a);
-            self.c.DrawText(&t, f, &r, self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+        self.write(t, font, align, false, r);
+    }
+
+    fn write(&self, t: &str, font: Font, align: Align, wrap: bool, r: D2D_RECT_F) {
+        if let Ok(l) = self.fonts.layout(t, font, align, wrap, &r) {
+            unsafe { self.c.DrawTextLayout(Vector2 { X: r.left, Y: r.top }, &l, self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP) };
         }
     }
 
@@ -153,14 +198,7 @@ impl Ui<'_> {
 
     /// Small text centred below something, on as many lines as fit.
     pub fn label(&self, t: &str, r: D2D_RECT_F) {
-        let f = &self.fonts.0[Font::Small as usize];
-        unsafe {
-            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-            let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            self.text(t, Font::Small, Align::Center, r);
-            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        }
+        self.write(t, Font::Small, Align::Center, true, r);
     }
 
     /// A raised piece of glass on the panel's own: lighter, with light caught on its edge.

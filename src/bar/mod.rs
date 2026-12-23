@@ -37,12 +37,13 @@ use crate::panel::menu::{self, Item, Menu};
 use crate::panel::start::{self, Start};
 use crate::panel::toasts::Toasts;
 use crate::panel::{Panel, View};
-use crate::render::capture::WM_BACKDROP;
+use crate::render::capture::{WM_BACKDROP, union};
 use crate::render::gpu::{Glass, Gpu, Surface};
 use crate::render::ui::{Fonts, Ui, light_theme};
-use crate::system::apps::{self, App, Ident};
+use crate::system::apps::{self, App, Icon, Ident, WM_ICONS};
 use crate::system::controls::WM_CONTROLS;
 use crate::system::drop::{self, WM_DRAG};
+use crate::system::screenshot::{self, WM_SHOT};
 use crate::system::start::{self as entries, WM_ENTRIES};
 use crate::system::toasts::{self, WM_TOASTS};
 use crate::system::tray::{self, WM_TRAY, explorer_tray};
@@ -58,6 +59,7 @@ const TIMER_REFRESH: usize = 1;
 const TIMER_MINUTE: usize = 2;
 const TIMER_COVER: usize = 3;
 const TIMER_SPRING: usize = 4;
+const TIMER_SHOT: usize = 5;
 
 // Which panel is open, so that a second click on its button closes it.
 const CALENDAR: u32 = 1;
@@ -128,10 +130,6 @@ fn ease(v: f32, goal: f32, dt: f32, time: f32) -> f32 {
     if (goal - v).abs() < 0.004 { goal } else { v }
 }
 
-fn union(a: RECT, b: RECT) -> RECT {
-    RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
-}
-
 fn clip(a: RECT, to: RECT) -> RECT {
     RECT { left: a.left.max(to.left), top: a.top.max(to.top), right: a.right.min(to.right), bottom: a.bottom.min(to.bottom) }
 }
@@ -149,7 +147,7 @@ impl Bar {
             // The glass must see what is behind the bar, not the bar itself. Before Windows 10 2004 that is not
             // possible, and one picture has to do.
             if !still {
-                still = [view, input, panel.hwnd, banner.hwnd, strip.hwnd].iter().any(|h| SetWindowDisplayAffinity(*h, WDA_EXCLUDEFROMCAPTURE).is_err());
+                still = !screenshot::exclude(input, &[view, input, panel.hwnd, banner.hwnd, strip.hwnd]);
             }
             let _ = RegisterShellHookWindow(input);
             let _ = drop::accept(input);
@@ -246,7 +244,7 @@ impl Bar {
     }
 
     fn drop_bitmaps(&mut self) {
-        self.apps.iter_mut().for_each(|a| a.icon = None);
+        self.apps.iter_mut().for_each(|a| a.icon = Icon::Unknown);
         self.tray.iter_mut().for_each(|t| t.1 = None);
     }
 
@@ -317,7 +315,7 @@ impl Bar {
         if s != self.s {
             self.s = s;
             self.fonts = None;
-            self.apps.iter_mut().for_each(|a| a.icon = None);
+            self.apps.iter_mut().for_each(|a| a.icon = Icon::Unknown);
         }
         (self.base, self.width) = self.slots(s);
 
@@ -397,6 +395,9 @@ impl Bar {
         let fg = unsafe { GetForegroundWindow() };
         if fg != self.input && fg != self.panel.hwnd {
             self.foreground = fg;
+        }
+        if fg != self.input && fg != self.panel.hwnd && !screenshot::seen() && screenshot::tool(fg) {
+            screenshot::show();
         }
         self.flashing.remove(&(fg.0 as isize));
         let visible = !self.fullscreen(fg);
@@ -621,7 +622,7 @@ impl Bar {
             .into_iter()
             .map(|t| {
                 let icon = t.launch.as_ref().and_then(|l| apps::shell_icon(&gpu.d2d, &self.wic, l, px));
-                let on_bar = || self.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&t.app)).and_then(|a| a.icon.clone());
+                let on_bar = || self.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&t.app)).and_then(|a| if let Icon::Known(i) = &a.icon { i.clone() } else { None });
                 let icon = icon.or_else(on_bar);
                 (t, icon)
             })
@@ -637,12 +638,26 @@ impl Bar {
         }
     }
 
+    /// The picture behind changed in `r`: only what shows some of it is drawn again.
+    fn backdrop_changed(&mut self, r: RECT) {
+        // Glass also bends and blurs in what lies this far around it.
+        let edge = (48.0 * self.s) as i32;
+        let near = |w: RECT| r.left < w.right + edge && r.right > w.left - edge && r.top < w.bottom + edge && r.bottom > w.top - edge;
+        self.dirty |= near(self.win);
+        self.strip_dirty |= self.strip.rect.is_some_and(near);
+        let Some(gpu) = &self.gpu else { return };
+        for p in [&mut self.panel, &mut self.banner] {
+            let behind = clip(p.rect(), self.monitor);
+            p.backdrop(gpu, &self.panel_fonts, self.light, &behind, near(p.rect()));
+        }
+    }
+
     /// `waited`: show it whether or not its backdrop has arrived.
     fn reveal_panel(&mut self, waited: bool) {
         let Some(gpu) = &self.gpu else { return };
         for p in [&mut self.panel, &mut self.banner] {
             let behind = clip(p.rect(), self.monitor);
-            p.backdrop(gpu, &self.panel_fonts, self.light, &behind);
+            p.backdrop(gpu, &self.panel_fonts, self.light, &behind, true);
             if waited {
                 p.reveal(gpu, &self.panel_fonts, self.light);
             }
@@ -787,8 +802,9 @@ impl Bar {
         }
         match e.msg {
             WM_BACKDROP => {
-                (self.dirty, self.strip_dirty) = (true, true);
-                self.reveal_panel(false);
+                if let Some(changed) = self.gpu.as_ref().map(Gpu::changed) {
+                    self.backdrop_changed(changed);
+                }
                 // A window maximized or moved away changes the picture, and nothing else tells.
                 if !std::mem::replace(&mut self.cover_due, true) {
                     unsafe { SetTimer(Some(self.input), TIMER_COVER, 120, None) };
@@ -799,12 +815,32 @@ impl Bar {
                 self.cover_due = false;
                 self.cover();
             }
+            WM_SHOT => drop(unsafe { SetTimer(Some(self.input), TIMER_SHOT, screenshot::STAY, None) }),
+            WM_TIMER if e.w.0 == TIMER_SHOT => {
+                if screenshot::over() {
+                    let _ = unsafe { KillTimer(Some(self.input), TIMER_SHOT) };
+                    // What changed meanwhile was not looked at.
+                    if let Some(g) = &self.gpu {
+                        g.look_again();
+                    }
+                }
+            }
             WM_DRAG => self.drag((e.w.0 > 0).then(|| (e.point(), e.w.0 == 2))),
             WM_TIMER if e.w.0 == TIMER_SPRING => self.spring(),
             WM_TOASTS => self.show_toasts(),
             WM_PRESSED => self.fly_down(HWND(e.w.0 as _)),
             WM_TRAY => self.tray_changed(),
             WM_CONTROLS => self.panel.dirty = true,
+            WM_ICONS => {
+                for (id, px, image) in apps::loaded() {
+                    let bitmap = image.and_then(|i| self.gpu.as_ref()?.bitmap(i.w, i.h, &i.px).ok()?.cast().ok());
+                    // Read for another size, or gone since: no longer of use.
+                    if let Some(a) = self.apps.iter_mut().find(|a| a.id == id && matches!(a.icon, Icon::Asked(p) if p == px)) {
+                        a.icon = Icon::Known(bitmap);
+                    }
+                }
+                self.dirty = true;
+            }
             WM_ENTRIES => self.panel.refresh(),
             WM_UPDATE => (self.dirty, self.panel.dirty) = (true, true),
             WM_LBUTTONDBLCLK => self.double = true,
@@ -963,9 +999,7 @@ impl Bar {
         }
         let Some(mut surface) = self.surface.take() else { return };
         let (Some(gpu), Some(fonts)) = (&self.gpu, &self.fonts) else { return };
-        for a in self.apps.iter_mut().filter(|a| a.icon.is_none()) {
-            a.icon = apps::load_icon(&gpu.d2d, &self.wic, a, (ICON * (1.0 + GROW) * s).ceil() as i32);
-        }
+        apps::load_icons(self.input, &mut self.apps, (ICON * (1.0 + GROW) * s).ceil() as i32);
         for (i, b) in self.tray.iter_mut().filter(|t| t.1.is_none()) {
             *b = i.image.as_ref().and_then(|i| gpu.bitmap(i.w, i.h, &i.px).ok()?.cast().ok());
         }

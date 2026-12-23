@@ -137,12 +137,12 @@ impl Panel {
         }
     }
 
-    /// Show it as soon as the glass has something to show.
-    pub fn backdrop(&mut self, gpu: &Gpu, fonts: &Fonts, light: bool, seen: &RECT) {
+    /// Show it as soon as the glass has something to show. `changed`: so did what is behind it.
+    pub fn backdrop(&mut self, gpu: &Gpu, fonts: &Fonts, light: bool, seen: &RECT, changed: bool) {
         if self.view.is_some() && !self.shown && gpu.covers(seen) {
             self.reveal(gpu, fonts, light);
         }
-        self.dirty |= self.shown;
+        self.dirty |= self.shown && changed;
     }
 
     pub fn reveal(&mut self, gpu: &Gpu, fonts: &Fonts, light: bool) {

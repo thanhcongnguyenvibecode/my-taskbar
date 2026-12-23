@@ -55,6 +55,8 @@ gọi `Bar::handle`, rồi `Bar::frame` nếu có gì cần vẽ. Không có gì
 | `WM_TOASTS` (+6) | `system/toasts.rs` | Danh sách thông báo đổi |
 | `WM_PRESSED` (+7) | `bar/flight.rs` | Vừa nhấn chuột vào nút thu nhỏ của một cửa sổ |
 | `WM_ENTRIES` (+8) | `system/start.rs` | Danh sách hoặc icon của bảng Start đổi (luồng chỉ sống trong lúc đọc) |
+| `WM_SHOT` (+9) | `system/screenshot.rs` | Thanh vừa hiện trong ảnh chụp: hẹn giờ để ẩn lại |
+| `WM_ICONS` (+10) | `system/apps.rs` | Đọc xong icon của ứng dụng |
 
 Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (Start / lịch / điều khiển / menu,
 nhận tiêu điểm), `banner` (thông báo, không lấy tiêu điểm), `strip` (dải lấp đáy màn hình, nằm ngay sau cửa sổ lớn),
@@ -72,9 +74,17 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Hai thiết bị đó phải tạo với `PREVENT_INTERNAL_THREADING_OPTIMIZATIONS`; thiếu cờ này driver Intel ngốn thêm khoảng 20 MB mỗi thiết bị, vượt 100 MB.
 - Bề mặt của bảng tạo lúc mở, bỏ lúc đóng, rồi gọi `trim` / `release_unused`; nếu không bộ nhớ không được trả.
 - Mỗi lần thanh vẽ, vùng đó lại bị báo "đã đổi". `capture.rs` so ảnh thu nhỏ để không tự vẽ lại mãi. Khung đầu tiên của duplication có thể rỗng (`LastPresentTime == 0`).
-- Các cửa sổ của thanh bị loại khỏi ảnh chụp (`WDA_EXCLUDEFROMCAPTURE`) nên **không hiện trong ảnh chụp màn hình**; muốn chụp phải chạy `--still`.
+- Các cửa sổ của thanh bị loại khỏi ảnh chụp (`WDA_EXCLUDEFROMCAPTURE`). `system/screenshot.rs` cho chúng hiện lại khoảng 2,5 giây khi bấm phím chụp
+  (hoặc khi công cụ trong `TOOLS` ở trước), trong lúc đó kính giữ hình cũ. Quay và chia sẻ màn hình vẫn không thấy thanh; script chụp bằng GDI cần `--still`.
+- Icon ứng dụng đọc ở luồng khác (`apps::load_icons`): một icon có thể mất 80 ms. Vài khung 30-70 ms ở lần chạy đầu của một exe mới là driver biên dịch shader.
+- Đã thử, không đáng: giảm lấy mẫu ở viền kính (bớt ~10 % GPU khi rê chuột), đổi bộ lọc vẽ icon (không đổi).
 - Cửa sổ rộng hết màn hình bay cùng dải lấp bên dưới (`ground` trong `flight.rs`); hình chỉ được bỏ khi dải thật đã hiện được 60 ms (`SETTLE`), nếu không hình nền lộ ra một khung.
 - Khi bảng mở, vùng chụp nền không tính dải lấp (`Bar::look`): vừa rộng vừa cao thì tốn thêm khoảng 30 MB.
+- Ảnh nền chia sẻ chỉ bằng nửa cỡ mỗi chiều (`capture.rs`, và `- 1` ở mip trong `glass.hlsl`): đã so ảnh, kính không khác.
+- `Surface::kept` giữ lớp kính đã vẽ: nền và `Glass` không đổi thì khung sau chỉ chép lại. Thêm gì vào shader phụ thuộc thời gian thì phải đưa vào `Glass`.
+- Đổi vùng chụp **không** tạo lại duplication (mất ~40 ms): khung nào cũng chứa cả màn hình. Chỉ tạo lại khi 500 ms không có khung mới.
+- `backdrop_changed` chỉ vẽ lại cửa sổ nằm gần chỗ nền vừa đổi (`Shared::changed`). Cửa sổ kính mới phải được thêm vào đó.
+- Chữ được dàn một lần rồi giữ trong `Fonts::done`. Đừng đo thời gian một khung bằng cách chờ GPU xong: nó gồm cả chờ màn hình (5 ms ở 165 Hz); hãy đếm khung.
 - Icon từ shell là alpha thường, phải đổi sang premultiplied, nếu không viền bị răng cưa.
 - Shader được biên dịch trong `build.rs`; lúc chạy không nạp `d3dcompiler`.
 
@@ -120,6 +130,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |
 | `start.ps1` | Chụp bảng Start: ghim, cuộn, tìm, menu chuột phải, menu nguồn. Chỉ chạy khi máy rảnh: mất tiêu điểm là bảng đóng |
 | `winkey.ps1` | Phím Win mở / đóng bảng Start, Win+R vẫn nguyên. **Bấm phím thật** vài giây: chỉ chạy khi máy rảnh |
+| `screenshot.ps1` | Thanh có trong ảnh Win+PrtSc và Win+Shift+S. **Bấm phím thật**: chỉ chạy khi máy rảnh; tự xóa ảnh nó tạo |
 | `sizes.ps1` | Chụp thanh và các bảng ở 100, 125, 200, 300 % và màn hình thấp |
 | `minimize.ps1` | Đường bay của cửa sổ khi thu nhỏ / mở lại. Mượn chuột 0,2 giây |
 | `desktop.ps1` | Nút "Về màn hình chính". Thu nhỏ mọi cửa sổ trong chốc lát |

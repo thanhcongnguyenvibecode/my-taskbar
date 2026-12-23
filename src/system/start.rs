@@ -21,7 +21,7 @@ use windows::Win32::UI::Shell::{SIIGBF_ICONONLY, StrCmpLogicalW};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::*;
 
-use super::apps::{display_name, installed_apps, link_target, shell_picture};
+use super::apps::{display_name, installed_apps, link_target, pixels, shell_picture};
 use super::tray::Image;
 
 /// The lists or some icon in them changed.
@@ -50,7 +50,11 @@ pub struct Lists {
 
 static KNOWN: Mutex<Lists> = Mutex::new(Lists { px: 0, all: vec![], pins: None, recent: vec![], user: None });
 
+/// A `WM_ENTRIES` is on its way: icons come in faster than they could be shown one by one.
+static POSTED: AtomicBool = AtomicBool::new(false);
+
 pub fn lists() -> Lists {
+    POSTED.store(false, SeqCst);
     KNOWN.lock().unwrap().clone()
 }
 
@@ -64,7 +68,11 @@ pub fn refresh(bar: HWND, px: i32) {
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            read(px, || drop(PostMessageW(Some(HWND(bar as _)), WM_ENTRIES, WPARAM(0), LPARAM(0))));
+            read(px, || {
+                if !POSTED.swap(true, SeqCst) {
+                    let _ = PostMessageW(Some(HWND(bar as _)), WM_ENTRIES, WPARAM(0), LPARAM(0));
+                }
+            });
             CoUninitialize();
         }
         BUSY.store(false, SeqCst);
@@ -248,16 +256,6 @@ fn avatar(wic: &IWICImagingFactory, px: i32) -> Option<Image> {
         let small = wic.CreateBitmapScaler().ok()?;
         small.Initialize(&frame, px as u32, px as u32, WICBitmapInterpolationModeFant).ok()?;
         pixels(&WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &small).ok()?)
-    }
-}
-
-fn pixels(p: &IWICBitmapSource) -> Option<Image> {
-    let (mut w, mut h) = (0, 0);
-    unsafe {
-        p.GetSize(&mut w, &mut h).ok()?;
-        let mut px = vec![0; (w * h * 4) as usize];
-        p.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
-        Some(Image { w, h, px })
     }
 }
 

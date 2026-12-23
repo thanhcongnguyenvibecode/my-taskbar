@@ -4,6 +4,7 @@ pub mod apps;
 pub mod autostart;
 pub mod controls;
 pub mod drop;
+pub mod screenshot;
 pub mod start;
 pub mod switches;
 pub mod taskbar;

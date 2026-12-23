@@ -24,7 +24,7 @@ const FLAGS: D3D11_CREATE_DEVICE_FLAG = D3D11_CREATE_DEVICE_FLAG(D3D11_CREATE_DE
 
 /// Shader constants, same layout as `cbuffer C`.
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Glass {
     pub pill: [f32; 4],
     pub bg: [f32; 4],
@@ -68,6 +68,10 @@ pub struct Surface {
     rtv: Option<ID3D11RenderTargetView>,
     target: Option<ID2D1Bitmap1>,
     size: (u32, u32),
+    /// The glass drawn last: what it was made of, and the result once the same is asked for again. Contents that move
+    /// over a resting desktop then cost one copy instead of the whole blur.
+    made: Option<(Vec<Glass>, u64, Option<i32>)>,
+    kept: Option<ID3D11Texture2D>,
     visual: IDCompositionVisual,
     _target: IDCompositionTarget,
 }
@@ -215,7 +219,7 @@ impl Gpu {
             visual.SetContent(&swap)?;
             target.SetRoot(&visual)?;
             self.dcomp.Commit()?;
-            Ok(Surface { swap, rtv: None, target: None, size, visual, _target: target })
+            Ok(Surface { swap, rtv: None, target: None, size, made: None, kept: None, visual, _target: target })
         }
     }
 
@@ -255,10 +259,22 @@ impl Gpu {
         self.shared.wake.notify_all();
     }
 
+    /// Take a new picture even if nothing changes.
+    pub fn look_again(&self) {
+        self.shared.wanted.lock().unwrap().again = true;
+        self.shared.wake.notify_all();
+    }
+
     /// Paused: the duplication is released and the thread sleeps.
     pub fn pause(&self, paused: bool) {
         self.shared.wanted.lock().unwrap().paused = paused;
         self.shared.wake.notify_all();
+    }
+
+    /// Where the picture has changed since the last call, on the screen.
+    pub fn changed(&self) -> RECT {
+        self.shared.posted.store(false, SeqCst);
+        std::mem::take(&mut *self.shared.changed.lock().unwrap())
     }
 
     /// Is all of `r` in the captured picture?
@@ -283,7 +299,7 @@ impl Gpu {
                 let opened: ID3D11Texture2D = opened.unwrap();
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
                 opened.GetDesc(&mut desc);
-                (desc.MipLevels, desc.MiscFlags) = (5, D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32);
+                (desc.MipLevels, desc.MiscFlags) = (4, D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32);
                 self.dev.CreateTexture2D(&desc, None, Some(&mut tex))?;
                 let tex = tex.unwrap();
                 self.dev.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
@@ -301,8 +317,8 @@ impl Gpu {
                 self.ctx.CopySubresourceRegion(&h.tex, 0, 0, 0, 0, &h.opened, 0, None);
                 // Four rows at a time, leaving out the window's own border line.
                 const ROWS: u32 = 4;
-                let (w, end) = ((bg.rect.right - bg.rect.left) as u32, (bg.rect.bottom - bg.rect.top) as u32);
-                if let Some(y) = h.fold.map(|y| (y - bg.rect.top) as u32).filter(|y| (ROWS + 2..end).contains(y)) {
+                let (w, end) = (((bg.rect.right - bg.rect.left) / 2) as u32, ((bg.rect.bottom - bg.rect.top) / 2) as u32);
+                if let Some(y) = h.fold.map(|y| ((y - bg.rect.top) / 2) as u32).filter(|y| (ROWS + 2..end).contains(y)) {
                     for at in (y - 2..end).step_by(ROWS as usize) {
                         let rows = ROWS.min(end - at);
                         let from = D3D11_BOX { left: 0, top: y - 2 - ROWS, right: w, bottom: y - 2 - ROWS + rows, front: 0, back: 1 };
@@ -414,7 +430,7 @@ impl Gpu {
         unsafe {
             if to.size != size || to.rtv.is_none() {
                 self.d2d.SetTarget(None);
-                (to.rtv, to.target) = (None, None);
+                (to.rtv, to.target, to.made, to.kept) = (None, None, None, None);
                 self.ctx.ClearState();
                 self.ctx.Flush();
                 to.swap.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
@@ -455,25 +471,47 @@ impl Gpu {
     pub fn render(&self, to: &mut Surface, size: (u32, u32), origin: (i32, i32), glass: &[Glass], over: &[(&Picture, Glass)], wait: bool, draw: impl FnOnce(&ID2D1DeviceContext, &ID2D1SolidColorBrush)) -> Result<()> {
         unsafe {
             self.fit(to, size)?;
-            self.shared.posted.store(false, SeqCst);
             // Without a picture the glass falls back to its plain tint.
             let bg = self.backdrop().unwrap_or_default();
             let c = &self.ctx;
-            self.pass(&to.rtv, size, &self.ps);
-            c.PSSetShaderResources(0, Some(&[bg.as_ref().map(|b| b.0.clone())]));
-            for (i, g) in glass.iter().enumerate() {
-                let mut g = *g;
-                if let Some((_, r)) = &bg {
+            let mut glass = glass.to_vec();
+            if let Some((_, r)) = &bg {
+                for g in &mut glass {
                     g.bg = [(r.left - origin.0) as f32, (r.top - origin.1) as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32];
                     g.opt[2] = 1.0;
                 }
-                c.UpdateSubresource(&self.cb, 0, None, &g as *const _ as _, 0, 0);
-                // The first one also clears what was there.
-                c.OMSetBlendState((i > 0).then_some(&self.blend), None, u32::MAX);
-                c.Draw(3, 0);
             }
-            c.OMSetBlendState(None, None, u32::MAX);
-            c.PSSetShaderResources(0, Some(&[None]));
+            let of = (glass, self.backdrop.borrow().as_ref().map_or(0, |b| b.of.version), self.fold.get());
+            let same = to.made.as_ref() == Some(&of);
+            let back: ID3D11Texture2D = to.swap.GetBuffer(0)?;
+            if let Some(kept) = to.kept.as_ref().filter(|_| same) {
+                c.CopyResource(&back, kept);
+            } else {
+                self.pass(&to.rtv, size, &self.ps);
+                c.PSSetShaderResources(0, Some(&[bg.as_ref().map(|b| b.0.clone())]));
+                for (i, g) in of.0.iter().enumerate() {
+                    c.UpdateSubresource(&self.cb, 0, None, g as *const _ as _, 0, 0);
+                    // The first one also clears what was there.
+                    c.OMSetBlendState((i > 0).then_some(&self.blend), None, u32::MAX);
+                    c.Draw(3, 0);
+                }
+                c.OMSetBlendState(None, None, u32::MAX);
+                c.PSSetShaderResources(0, Some(&[None]));
+                // Not at the first time: over a moving picture it would be work for nothing.
+                to.kept = None;
+                if same {
+                    let mut d = D3D11_TEXTURE2D_DESC::default();
+                    back.GetDesc(&mut d);
+                    (d.BindFlags, d.MiscFlags) = (D3D11_BIND_SHADER_RESOURCE.0 as u32, 0);
+                    self.dev.CreateTexture2D(&d, None, Some(&mut to.kept))?;
+                    if let Some(kept) = &to.kept {
+                        c.OMSetRenderTargets(None, None);
+                        c.CopyResource(kept, &back);
+                        c.OMSetRenderTargets(Some(&[to.rtv.clone()]), None);
+                    }
+                }
+                to.made = Some(of);
+            }
             if !over.is_empty() {
                 self.pictures(to, size, over);
             }

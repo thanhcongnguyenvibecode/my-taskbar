@@ -7,6 +7,7 @@ use super::Bar;
 use super::layout::*;
 use crate::panel::control::battery_glyph;
 use crate::render::ui::{Align, BLUE, Font, ORANGE, Ui, rect, text_width};
+use crate::system::apps::Icon;
 use crate::system::controls::power;
 use crate::update;
 
@@ -97,8 +98,9 @@ impl Bar {
             (x, y, side) = (x.round(), y.round(), side.round());
         }
         match &a.icon {
-            Some(b) => ui.image(b, rect(x, y, side, side)),
-            None => {
+            Icon::Known(Some(b)) => ui.image(b, rect(x, y, side, side)),
+            Icon::Unknown | Icon::Asked(_) => {}
+            Icon::Known(None) => {
                 ui.ink(0.25);
                 ui.fill(rect(x, y, side, side), half * 0.4);
             }

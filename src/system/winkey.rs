@@ -1,11 +1,14 @@
 //! The Windows key pressed on its own opens our Start panel. Its shortcuts are left alone, and so is everything while
-//! the bar is out of sight. Nothing that is typed is kept or looked at beyond "is it the Windows key".
+//! the bar is out of sight. The keys that take a screenshot are noticed here too. Nothing that is typed is kept, or
+//! looked at beyond "is it one of these".
 
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+use super::screenshot;
 
 /// Id of the hotkey that reports a press.
 pub const HOTKEY: i32 = 2;
@@ -52,8 +55,13 @@ extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
         if code == HC_ACTION as i32 && k.dwExtraInfo != OURS {
             let key = VIRTUAL_KEY(k.vkCode as u16);
-            let modified = || [VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|m| GetAsyncKeyState(m.0 as i32) < 0);
+            let held = |k: VIRTUAL_KEY| GetAsyncKeyState(k.0 as i32) < 0;
+            let modified = || [VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(held);
             let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            // Before the key goes on: some take the picture at once.
+            if down && screenshot::keys(key, held) {
+                screenshot::show();
+            }
             if follow(&ALONE, matches!(key, VK_LWIN | VK_RWIN), down, modified) && ON.load(SeqCst) {
                 // The release goes after the hotkey, or Windows would open its Start.
                 let send = |vk, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, dwExtraInfo: OURS, ..Default::default() } } };

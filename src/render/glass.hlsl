@@ -48,7 +48,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
     float3 c = tint.rgb;
     if (opt.z > 0) {
         float2 off = -n * bend * 30 * s;
-        float radius = lerp(7 * opt.w * opt.w, 1.5, t) * s, lod = lerp(2.5 * opt.w, 0.8, t) + max(log2(s / 1.5), 0); // coarser on dense screens, or the taps show
+        float radius = lerp(7 * opt.w * opt.w, 1.5, t) * s, lod = lerp(2.5 * opt.w, 0.8, t) + max(log2(s / 1.5), 0) - 1; // coarser on dense screens, or the taps show; the picture is half size
         c = blur(pos.xy + off, radius, lod);
         if (t > 0.35) {                            // dispersion, only where the glass really bends
             c.r = blur(pos.xy + off * 1.10, radius, lod).r;
