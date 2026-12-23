@@ -11,9 +11,9 @@ Taskbar liquid glass kiểu macOS cho Windows, viết bằng Rust, thay thế ta
 - Kiến trúc rõ ràng, dễ mở rộng; ít mã, ít thư viện (chỉ các crate `windows*`, thêm `winresource` lúc build).
 - Không để người dùng rơi vào cảnh không có taskbar nào.
 
-## Trạng thái (23/12/2026, bản 1.3.0)
+## Trạng thái (23/12/2026, bản 1.3.1)
 
-Đã xong: thanh, khay hệ thống, lịch, trung tâm điều khiển, menu, thông báo kính, kéo thả tệp, dải lấp dưới cửa sổ lớn, cài đặt / gỡ,
+Đã xong: thanh, khay hệ thống, lịch, trung tâm điều khiển, menu, thông báo kính, kéo thả tệp, dải lấp dưới cửa sổ lớn, bảng Start, cài đặt / gỡ,
 cập nhật OTA. Bộ cài: `dist\MyTaskbar-Setup.exe`.
 
 Trên máy người dùng: thanh chạy từ `target\release\my-taskbar.exe` (chưa cài bằng bộ cài), và khóa Run `My Taskbar` trỏ tới đúng tệp đó.
@@ -23,7 +23,7 @@ Trên máy người dùng: thanh chạy từ `target\release\my-taskbar.exe` (ch
   Phát hành bản mới là việc người dùng quyết định. Không tự làm.
 - Bộ cài chưa ký số (SmartScreen cảnh báo). OTA chỉ dựa vào HTTPS và SHA-256 do GitHub công bố.
 
-Sau 1.3.0 (chưa phát hành): bảng Start bằng kính, bố cục như Start của Windows 11 (ghim, gần đây, nhóm, người dùng, nguồn).
+Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 11 (ghim, gần đây, nhóm, người dùng, nguồn).
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
