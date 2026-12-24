@@ -16,7 +16,7 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 - **Thông báo** của Windows và của Zalo hiện theo kiểu kính; bấm vào vẫn mở đúng nội dung như thông báo gốc. App tự vẽ thông báo khác: thêm vào `SELF_DRAWN` trong `src/system/toasts.rs`.
 - **Đồng hồ** mở lịch (cuộn để đổi tháng, có nút mở Thông báo của Windows).
 - **Pin** (máy không có pin: biểu tượng hai công tắc) mở trung tâm điều khiển. Bật / tắt ngay tại chỗ: Wi-Fi, Bluetooth, máy bay, phát Wi-Fi, ánh sáng ban đêm, âm lượng, độ sáng. Mở bảng hoặc trang của Windows: tiết kiệm pin, VPN, chiếu, truyền, chia sẻ, phụ đề, trợ năng, thiết bị âm thanh.
-- **Dưới cửa sổ lớn**, dải trống ở đáy màn hình được nối tiếp bằng màu mép dưới của cửa sổ, không lộ hình nền.
+- **Dưới cửa sổ lớn**, dải trống ở đáy màn hình mang màu nền của cửa sổ ở mép dưới (một màu phẳng, không phản chiếu), không lộ hình nền.
 - **Chuột phải vào chỗ trống:** về màn hình chính (chọn lần nữa để các cửa sổ trở lại), Cài đặt Windows, Task Manager, ẩn / hiện taskbar Windows, tự chạy cùng Windows, cập nhật.
 - **Chụp màn hình:** thanh có trong ảnh khi dùng PrtSc, Win+PrtSc, Win+Shift+S hoặc Snipping Tool. Quay và chia sẻ màn hình thì không thấy thanh.
 - **Khay hệ thống** nằm ngay trên thanh; nút `<` mở các icon ẩn. Chọn icon luôn hiện trong Settings > Personalization > Taskbar > Other system tray icons.
@@ -24,7 +24,7 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 
 | Tham số | Tác dụng |
 |---|---|
-| `--still` | Nền kính tĩnh, chụp một lần: nhẹ nhất, và thanh hiện trong ảnh chụp màn hình |
+| `--still` | Nền kính tĩnh, chụp một lần (chỉ dải đáy vẫn theo màu cửa sổ): nhẹ nhất, và thanh hiện trong ảnh chụp màn hình |
 | `--keep-taskbar` | Không ẩn taskbar Windows, thanh nằm phía trên nó |
 | `--install`, `--uninstall [--quiet]` | Cài / gỡ không qua hộp thoại |
 

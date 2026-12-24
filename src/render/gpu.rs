@@ -49,9 +49,11 @@ pub struct Gpu {
     blend: ID3D11BlendState,
     shared: Arc<Shared>,
     backdrop: RefCell<Option<Backdrop>>,
-    /// Screen y from which the picture is replaced, see `extend`.
-    fold: Cell<Option<i32>>,
+    /// Screen y from which the picture is one colour, see `extend`.
+    fold: Cell<Fold>,
 }
+
+type Fold = Option<(i32, [f32; 3])>;
 
 /// The captured picture on the drawing device, with the mip chain the blur needs.
 struct Backdrop {
@@ -59,7 +61,8 @@ struct Backdrop {
     opened: ID3D11Texture2D,
     tex: ID3D11Texture2D,
     srv: ID3D11ShaderResourceView,
-    fold: Option<i32>,
+    rtv: ID3D11RenderTargetView,
+    fold: Fold,
 }
 
 /// What one window shows.
@@ -70,7 +73,7 @@ pub struct Surface {
     size: (u32, u32),
     /// The glass drawn last: what it was made of, and the result once the same is asked for again. Contents that move
     /// over a resting desktop then cost one copy instead of the whole blur.
-    made: Option<(Vec<Glass>, u64, Option<i32>)>,
+    made: Option<(Vec<Glass>, u64, Fold)>,
     kept: Option<ID3D11Texture2D>,
     visual: IDCompositionVisual,
     _target: IDCompositionTarget,
@@ -253,10 +256,27 @@ impl Gpu {
         }
     }
 
-    /// Screen rect to keep captured (what the glass can see).
-    pub fn watch(&self, rect: RECT) {
-        self.shared.wanted.lock().unwrap().rect = rect;
+    /// Screen rect to keep captured (what the glass can see), and the row whose colour `tone` is to tell.
+    pub fn watch(&self, rect: RECT, edge: Option<i32>) {
+        let mut w = self.shared.wanted.lock().unwrap();
+        w.rect = rect;
+        if std::mem::replace(&mut w.edge, edge) != edge {
+            *self.shared.tone.lock().unwrap() = None; // of other windows
+        }
         self.shared.wake.notify_all();
+    }
+
+    /// Nothing shows the picture for now: look only now and then.
+    pub fn slow(&self, slow: bool) {
+        let mut w = self.shared.wanted.lock().unwrap();
+        if std::mem::replace(&mut w.slow, slow) != slow {
+            self.shared.wake.notify_all();
+        }
+    }
+
+    /// The colour windows have just above the row given to `watch`, RGB.
+    pub fn tone(&self) -> Option<[u8; 3]> {
+        *self.shared.tone.lock().unwrap()
     }
 
     /// Take a new picture even if nothing changes.
@@ -282,10 +302,10 @@ impl Gpu {
         self.shared.bg.lock().unwrap().as_ref().is_some_and(|b| b.rect.left <= r.left && b.rect.top <= r.top && b.rect.right >= r.right && b.rect.bottom >= r.bottom)
     }
 
-    /// Below screen row `y` show the last rows above it, drawn out, in place of what is there: glass near the edge of
-    /// a large window then sees that window go on, and no wallpaper.
-    pub fn extend(&self, y: Option<i32>) {
-        self.fold.set(y);
+    /// Below a screen row the glass sees this colour in place of what is there: the strip below large windows, which
+    /// is not in the picture.
+    pub fn extend(&self, fold: Fold) {
+        self.fold.set(fold);
     }
 
     /// Bring over the newest picture, if there is one.
@@ -294,7 +314,7 @@ impl Gpu {
         let mut have = self.backdrop.borrow_mut();
         unsafe {
             if have.as_ref().is_none_or(|h| h.of.tex != bg.tex) {
-                let (mut opened, mut tex, mut srv) = (None, None, None);
+                let (mut opened, mut tex, mut srv, mut rtv) = (None, None, None, None);
                 self.dev.OpenSharedResource(bg.tex.cast::<IDXGIResource>()?.GetSharedHandle()?, &mut opened)?;
                 let opened: ID3D11Texture2D = opened.unwrap();
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -303,10 +323,11 @@ impl Gpu {
                 self.dev.CreateTexture2D(&desc, None, Some(&mut tex))?;
                 let tex = tex.unwrap();
                 self.dev.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+                self.dev.CreateRenderTargetView(&tex, None, Some(&mut rtv))?;
                 let mut of = bg.clone();
                 of.version = 0; // nothing copied yet
                 let replaced = have.take().is_some();
-                *have = Some(Backdrop { of, opened, tex, srv: srv.unwrap(), fold: None });
+                *have = Some(Backdrop { of, opened, tex, srv: srv.unwrap(), rtv: rtv.unwrap(), fold: None });
                 if replaced {
                     release_unused(&self.dev, &self.ctx);
                 }
@@ -315,14 +336,12 @@ impl Gpu {
             if h.of.version != bg.version || h.fold != self.fold.get() {
                 (h.of.version, h.fold) = (bg.version, self.fold.get());
                 self.ctx.CopySubresourceRegion(&h.tex, 0, 0, 0, 0, &h.opened, 0, None);
-                // Four rows at a time, leaving out the window's own border line.
-                const ROWS: u32 = 4;
-                let (w, end) = (((bg.rect.right - bg.rect.left) / 2) as u32, ((bg.rect.bottom - bg.rect.top) / 2) as u32);
-                if let Some(y) = h.fold.map(|y| ((y - bg.rect.top) / 2) as u32).filter(|y| (ROWS + 2..end).contains(y)) {
-                    for at in (y - 2..end).step_by(ROWS as usize) {
-                        let rows = ROWS.min(end - at);
-                        let from = D3D11_BOX { left: 0, top: y - 2 - ROWS, right: w, bottom: y - 2 - ROWS + rows, front: 0, back: 1 };
-                        self.ctx.CopySubresourceRegion(&h.tex, 0, 0, at, 0, &h.opened, 0, Some(&from));
+                if let Some((y, [r, g, b])) = h.fold {
+                    let (right, bottom) = ((bg.rect.right - bg.rect.left) / 2, (bg.rect.bottom - bg.rect.top) / 2);
+                    // Also over the window's own border line.
+                    let below = RECT { left: 0, top: ((y - bg.rect.top) / 2 - 2).max(0), right, bottom };
+                    if below.top < bottom {
+                        self.ctx.cast::<ID3D11DeviceContext1>()?.ClearView(&h.rtv, &[r, g, b, 1.0], Some(&[below]));
                     }
                 }
                 self.ctx.GenerateMips(&h.srv);
@@ -394,6 +413,17 @@ impl Gpu {
             to.visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
             to.visual.SetTransform2(&windows_numerics::Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 })?;
             self.dcomp.Commit()
+        }
+    }
+
+    /// One frame of nothing but a colour. Does not wait for the monitor.
+    pub fn plain(&self, to: &mut Surface, size: (u32, u32), [r, g, b]: [f32; 3]) -> Result<()> {
+        self.fit(to, size)?;
+        unsafe {
+            if let Some(rtv) = &to.rtv {
+                self.ctx.ClearRenderTargetView(rtv, &[r, g, b, 1.0]);
+            }
+            to.swap.Present(0, DXGI_PRESENT(0)).ok()
         }
     }
 

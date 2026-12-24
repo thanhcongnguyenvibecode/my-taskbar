@@ -22,8 +22,12 @@ use crate::system::screenshot;
 pub const WM_BACKDROP: u32 = WM_APP + 1;
 /// Backdrop refresh cap: ~60 fps whatever the monitor's rate.
 const FRAME: Duration = Duration::from_millis(16);
+/// The same while nothing on screen shows the picture, see `Wanted::slow`.
+const SLOW: Duration = Duration::from_millis(100);
 /// Mip level read back to tell whether the backdrop really changed: 1/64 of the pixels, a few KB.
 const SIG_MIP: u32 = 3;
+/// How far above their lower edge windows are asked for their colour: clear of their border line.
+const ABOVE_EDGE: i32 = 4;
 
 #[derive(Clone)]
 pub struct Bg {
@@ -41,6 +45,10 @@ pub struct Bg {
 #[derive(Default)]
 pub struct Wanted {
     pub rect: RECT,
+    /// Screen row at which large windows end: their colour just above it goes to `Shared::tone`.
+    pub edge: Option<i32>,
+    /// Only watch out for changes: nobody would see every frame.
+    pub slow: bool,
     pub paused: bool,
     pub stop: bool,
     /// Look even if nothing changed.
@@ -56,6 +64,8 @@ pub struct Shared {
     pub posted: AtomicBool,
     /// Where the picture changed since somebody asked, on the screen.
     pub changed: Mutex<RECT>,
+    /// The colour most of the row above `Wanted::edge` has, RGB.
+    pub tone: Mutex<Option<[u8; 3]>>,
 }
 
 pub struct Capture {
@@ -75,10 +85,14 @@ impl Capture {
         let mut held = false;
         let mut fresh = false; // a frame of the current rect was copied
         let mut sig = Vec::new();
+        let mut edge = None;
+        let mut row = None;
+        let mut done = false; // the one picture of `still` is taken: from then on only the edge matters
         loop {
+            let slow;
             {
                 let mut w = self.shared.wanted.lock().unwrap();
-                while !w.stop && (w.paused || w.rect == RECT::default()) {
+                while !w.stop && (w.paused || w.rect == RECT::default() || done && w.edge.is_none()) {
                     dup = None;
                     w = self.shared.wake.wait(w).unwrap();
                 }
@@ -86,7 +100,8 @@ impl Capture {
                     return;
                 }
                 let again = std::mem::take(&mut w.again);
-                (rect, fresh) = (w.rect, fresh && w.rect == rect && !again);
+                (rect, edge, fresh) = (w.rect, w.edge, fresh && w.rect == rect && w.edge == edge && !again);
+                slow = w.slow;
             }
             let Some(d) = &dup else {
                 held = false;
@@ -123,27 +138,38 @@ impl Capture {
                 }
             }
             // Something else may have been asked for while waiting. Every frame holds the whole screen, so this one will do.
-            let now = self.shared.wanted.lock().unwrap().rect;
-            (rect, fresh) = (now, fresh && now == rect);
+            {
+                let w = self.shared.wanted.lock().unwrap();
+                (rect, edge, fresh) = (w.rect, w.edge, fresh && w.rect == rect && w.edge == edge);
+            }
+            let line = edge.map_or(RECT::default(), |y| RECT { left: 0, top: y - ABOVE_EDGE, right: i32::MAX, bottom: y - ABOVE_EDGE + 1 });
+            let areas = [if done { line } else { rect }, line];
             // The first frame of a duplication can be an empty one, with no present time.
-            if info.LastPresentTime != 0 && !screenshot::seen() && (!fresh || touches(d, &info, &mut meta, &rect)) {
+            if info.LastPresentTime != 0 && !screenshot::seen() && (!fresh || touches(d, &info, &mut meta, &areas)) {
+                let Some(frame) = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok()) else { continue };
+                if let Some(tone) = edge.and_then(|y| self.tone(&frame, &mut row, y).ok())
+                    && self.shared.tone.lock().unwrap().replace(tone) != Some(tone)
+                {
+                    self.post();
+                }
+                if done {
+                    fresh = true;
+                } else
                 // Our own Present marks the bar's area dirty too, even though the bar is not in the picture:
                 // without comparing, every frame drawn would ask for the next one, forever.
-                if let Ok((new, bg)) = self.copy(res.unwrap(), rect) {
+                if let Ok((new, bg)) = self.copy(&frame, rect) {
                     let changed = if fresh { difference(&sig, &new, &rect) } else { Some(rect) };
                     sig = new;
                     fresh = true;
                     if let Some(r) = changed {
                         self.publish(bg, r);
                     }
-                    if self.still {
-                        return;
-                    }
+                    done = self.still;
                 }
             }
             // A new wish cuts the pause short.
             let w = self.shared.wanted.lock().unwrap();
-            drop(self.shared.wake.wait_timeout_while(w, FRAME, |w| w.rect == rect && !w.paused && !w.stop));
+            drop(self.shared.wake.wait_timeout_while(w, if slow { SLOW } else { FRAME }, |w| w.rect == rect && w.edge == edge && w.slow == slow && !w.paused && !w.stop));
         }
     }
 
@@ -158,15 +184,47 @@ impl Capture {
             let mut all = self.shared.changed.lock().unwrap();
             *all = if *all == RECT::default() { changed } else { union(*all, changed) };
         }
+        self.post();
+    }
+
+    fn post(&self) {
         if !self.shared.posted.swap(true, SeqCst) {
             let _ = unsafe { PostMessageW(Some(HWND(self.notify as _)), WM_BACKDROP, WPARAM(0), LPARAM(0)) };
         }
     }
 
-    /// Copy `rect` into the backdrop texture; returns its small signature image, and what to publish if that is new.
-    fn copy(&self, res: IDXGIResource, rect: RECT) -> Result<(Vec<u8>, Bg)> {
+    /// The colour of the picture `src` just above screen row `y`. `row`: kept from call to call.
+    fn tone(&self, src: &ID3D11Texture2D, row: &mut Option<ID3D11Texture2D>, y: i32) -> Result<[u8; 3]> {
         unsafe {
-            let src: ID3D11Texture2D = res.cast()?;
+            let o = self.output.GetDesc()?.DesktopCoordinates;
+            let (width, at) = ((o.right - o.left) as u32, (y - ABOVE_EDGE - o.top).max(0) as u32);
+            if row.is_none() {
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: width,
+                    Height: 1,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_STAGING,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    ..Default::default()
+                };
+                self.dev.CreateTexture2D(&desc, None, Some(row))?;
+            }
+            let Some(row) = row else { return Err(E_FAIL.into()) };
+            self.ctx.CopySubresourceRegion(&*row, 0, 0, 0, 0, src, 0, Some(&D3D11_BOX { left: 0, top: at, right: width, bottom: at + 1, front: 0, back: 1 }));
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(&*row, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let tone = most(std::slice::from_raw_parts(map.pData as *const u8, width as usize * 4));
+            self.ctx.Unmap(&*row, 0);
+            Ok(tone)
+        }
+    }
+
+    /// Copy `rect` into the backdrop texture; returns its small signature image, and what to publish if that is new.
+    fn copy(&self, src: &ID3D11Texture2D, rect: RECT) -> Result<(Vec<u8>, Bg)> {
+        unsafe {
             let current = self.shared.bg.lock().unwrap().clone().filter(|b| b.rect == rect);
             let bg = match current {
                 Some(b) => Bg { version: b.version + 1, ..b },
@@ -204,7 +262,7 @@ impl Capture {
             };
             let o = self.output.GetDesc()?.DesktopCoordinates;
             let b = D3D11_BOX { left: (rect.left - o.left) as u32, top: (rect.top - o.top) as u32, right: (rect.right - o.left) as u32, bottom: (rect.bottom - o.top) as u32, front: 0, back: 1 };
-            self.ctx.CopySubresourceRegion(&bg.mips, 0, 0, 0, 0, &src, 0, Some(&b));
+            self.ctx.CopySubresourceRegion(&bg.mips, 0, 0, 0, 0, src, 0, Some(&b));
             self.ctx.GenerateMips(&bg.srv);
             self.ctx.CopySubresourceRegion(&bg.tex, 0, 0, 0, 0, &bg.mips, 1, None);
             self.ctx.CopySubresourceRegion(&bg.sig, 0, 0, 0, 0, &bg.mips, SIG_MIP, None);
@@ -217,6 +275,19 @@ impl Capture {
             Ok((sig, bg))
         }
     }
+}
+
+/// The most frequent colour of BGRA pixels, as RGB. Not the average: under a dark page with a bright picture in it, that
+/// would be a grey found nowhere.
+fn most(px: &[u8]) -> [u8; 3] {
+    // Similar colours count as one: 16 steps per channel. Each has its count, then the sums of its channels.
+    let mut all = vec![[0u32; 4]; 1 << 12];
+    for p in px.chunks_exact(4) {
+        let c = &mut all[(p[2] as usize >> 4) << 8 | (p[1] as usize >> 4) << 4 | p[0] as usize >> 4];
+        *c = [c[0] + 1, c[1] + p[2] as u32, c[2] + p[1] as u32, c[3] + p[0] as u32];
+    }
+    let [n, r, g, b] = all.into_iter().max_by_key(|c| c[0]).unwrap_or_default();
+    [r, g, b].map(|v| (v / n.max(1)) as u8)
 }
 
 pub fn union(a: RECT, b: RECT) -> RECT {
@@ -237,9 +308,9 @@ fn difference(a: &[u8], b: &[u8], rect: &RECT) -> Option<RECT> {
     out
 }
 
-/// Did this frame change anything inside `rect`? (Rects are relative to the output; ours starts at 0,0.)
-fn touches(d: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO, buf: &mut Vec<RECT>, rect: &RECT) -> bool {
-    let hit = |r: &RECT| r.left < rect.right && r.right > rect.left && r.top < rect.bottom && r.bottom > rect.top;
+/// Did this frame change anything inside `areas`? (Rects are relative to the output; ours starts at 0,0.)
+fn touches(d: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO, buf: &mut Vec<RECT>, areas: &[RECT]) -> bool {
+    let hit = |r: &RECT| areas.iter().any(|a| r.left < a.right && r.right > a.left && r.top < a.bottom && r.bottom > a.top);
     let bytes = info.TotalMetadataBufferSize;
     if bytes == 0 {
         return false;
@@ -259,6 +330,13 @@ fn touches(d: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO, buf: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_gives_the_tone_not_the_picture_in_it() {
+        let row: Vec<u8> = (0..100).flat_map(|x| if (30..70).contains(&x) { [255, 255, 255 - x, 255] } else { [38, 37, 36, 255] }).collect();
+        assert_eq!(most(&row), [36, 37, 38]);
+        assert_eq!(most(&[]), [0; 3]);
+    }
 
     #[test]
     fn difference_is_placed_on_the_screen() {

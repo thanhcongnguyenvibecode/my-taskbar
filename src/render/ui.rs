@@ -185,6 +185,17 @@ impl Ui<'_> {
         unsafe { self.c.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, None, None) };
     }
 
+    /// A picture with round corners, filling `r`.
+    pub fn photo(&self, b: &ID2D1Bitmap, r: D2D_RECT_F, radius: f32) {
+        unsafe {
+            let size = b.GetSize();
+            let at = D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: windows_numerics::Matrix3x2 { M11: (r.right - r.left) / size.width, M12: 0.0, M21: 0.0, M22: (r.bottom - r.top) / size.height, M31: r.left, M32: r.top } };
+            if let Ok(brush) = self.c.CreateBitmapBrush(b, None, Some(&at)) {
+                self.c.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &brush);
+            }
+        }
+    }
+
     /// A round picture.
     pub fn disc(&self, b: &ID2D1Bitmap, x: f32, y: f32, radius: f32) {
         unsafe {

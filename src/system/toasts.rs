@@ -8,17 +8,20 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 use super::apps::{class, exe_of, installed};
+use super::tray::Image;
 
 /// Posted to the bar when `current` changed.
 pub const WM_TOASTS: u32 = WM_APP + 6;
@@ -37,6 +40,8 @@ pub struct Toast {
     pub verbs: Vec<String>,
     /// The app's Start menu entry, if it has one: for its icon.
     pub launch: Option<String>,
+    /// The large picture above the text, such as the screenshot just taken.
+    pub picture: Option<Arc<Image>>,
     index: usize,
     press: Sender<(usize, Press)>,
 }
@@ -56,7 +61,7 @@ impl Toast {
     }
 
     fn same(&self, o: &Toast) -> bool {
-        (&self.app, &self.title, &self.body, &self.verbs) == (&o.app, &o.title, &o.body, &o.verbs)
+        (&self.app, &self.title, &self.body, &self.verbs) == (&o.app, &o.title, &o.body, &o.verbs) && self.picture.as_ref().map(Arc::as_ptr) == o.picture.as_ref().map(Arc::as_ptr)
     }
 }
 
@@ -195,6 +200,92 @@ struct Read {
     open: IUIAutomationElement,
     verbs: Vec<IUIAutomationElement>,
     dismiss: Option<IUIAutomationElement>,
+    /// Where its large picture is on the screen. Without a size: there is none, or not yet.
+    hero: Option<RECT>,
+}
+
+/// How long a notification waits for its picture: text alone first would make it appear twice.
+const PATIENCE: Duration = Duration::from_millis(800);
+/// The same while it is not known whether there is one: its place gets a size a little after the text is there.
+const UNSURE: Duration = Duration::from_millis(250);
+
+/// The picture of one notification. It loads and slides in, so it counts once it looks the same twice in a row.
+struct Preview {
+    text: (String, String),
+    since: Instant,
+    last: Vec<u8>,
+    shown: Option<Arc<Image>>,
+}
+
+/// Give everything in `have` its picture. Returns whether none is still to come.
+fn look(h: HWND, have: &mut [Read], previews: &mut Vec<Preview>) -> bool {
+    previews.truncate(have.len());
+    let window = if have.iter().any(|r| r.hero.is_some_and(sized)) { picture_of(h) } else { None };
+    let mut ready = true;
+    for (i, r) in have.iter_mut().enumerate() {
+        let text = (r.toast.title.clone(), r.toast.body.clone());
+        if previews.get(i).is_none_or(|p| p.text != text) {
+            previews.truncate(i);
+            previews.push(Preview { text, since: Instant::now(), last: vec![], shown: None });
+        }
+        let p = &mut previews[i];
+        let late = p.since.elapsed() > PATIENCE;
+        ready &= r.hero.is_none_or(sized) || p.since.elapsed() > UNSURE;
+        if let Some(new) = r.hero.filter(|at| sized(*at)).and_then(|at| crop(window.as_ref()?, &at)) {
+            // Of one colour: most likely not loaded yet.
+            let empty = new.px.chunks_exact(4).all(|c| c == &new.px[..4]);
+            if new.px == p.last && (!empty || late) && p.shown.as_ref().is_none_or(|s| s.px != new.px) {
+                p.shown = Some(Arc::new(new));
+            } else {
+                p.last = new.px;
+            }
+            ready &= late || p.shown.is_some();
+        }
+        r.toast.picture = p.shown.clone();
+    }
+    ready
+}
+
+fn sized(r: RECT) -> bool {
+    r.right > r.left && r.bottom > r.top
+}
+
+/// What `h` shows, and where it is. Works while it is invisible: Windows goes on drawing it.
+fn picture_of(h: HWND) -> Option<(Image, RECT)> {
+    unsafe {
+        let mut r = RECT::default();
+        GetWindowRect(h, &mut r).ok()?;
+        let (w, d) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || d <= 0 {
+            return None;
+        }
+        let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -d, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        let dc = CreateCompatibleDC(None);
+        let old = SelectObject(dc, bitmap.into());
+        const RENDER_FULL_CONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
+        let done = PrintWindow(h, dc, RENDER_FULL_CONTENT).as_bool();
+        let _ = GdiFlush();
+        let px = std::slice::from_raw_parts(bits as *const u8, (w * d * 4) as usize).to_vec();
+        SelectObject(dc, old);
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(bitmap.into());
+        done.then_some((Image { w: w as u32, h: d as u32, px }, r))
+    }
+}
+
+/// The part `at` of the screen out of the picture of a window, opaque.
+fn crop((from, place): &(Image, RECT), at: &RECT) -> Option<Image> {
+    let (l, t) = ((at.left - place.left).max(0) as usize, (at.top - place.top).max(0) as usize);
+    let (r, b) = ((at.right - place.left).clamp(0, from.w as i32) as usize, (at.bottom - place.top).clamp(0, from.h as i32) as usize);
+    if r <= l || b <= t {
+        return None;
+    }
+    let row = from.w as usize * 4;
+    let mut px: Vec<u8> = (t..b).flat_map(|y| &from.px[y * row + l * 4..y * row + r * 4]).copied().collect();
+    px.chunks_exact_mut(4).for_each(|c| c[3] = 255);
+    Some(Image { w: (r - l) as u32, h: (b - t) as u32, px })
 }
 
 /// Follow one window until it hides. An error means: show the original.
@@ -208,7 +299,7 @@ fn watch(h: HWND, kind: Kind) -> Result<()> {
         }
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
         let cache = uia.CreateCacheRequest()?;
-        for p in [UIA_NamePropertyId, UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId] {
+        for p in [UIA_NamePropertyId, UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId] {
             cache.AddProperty(p)?;
         }
         cache.SetTreeFilter(&uia.RawViewCondition()?)?;
@@ -217,6 +308,7 @@ fn watch(h: HWND, kind: Kind) -> Result<()> {
         let started = Instant::now();
         let mut seen = false;
         let mut have: Vec<Read> = vec![];
+        let mut previews = vec![];
         while up(h) && ENABLED.load(SeqCst) {
             // Its parts can vanish while they are read: then the next round gets it right.
             let below = |e: &IUIAutomationElement| -> Result<Vec<IUIAutomationElement>> {
@@ -233,16 +325,19 @@ fn watch(h: HWND, kind: Kind) -> Result<()> {
                     }
                 };
             }
+            let ready = look(h, &mut have, &mut previews);
             if !have.is_empty() {
                 if !seen {
                     seen = true;
                     conceal(h);
                 }
-                publish(h, have.iter().map(|r| r.toast.clone()).collect());
+                if ready {
+                    publish(h, have.iter().map(|r| r.toast.clone()).collect());
+                }
             } else if !seen && started.elapsed() > Duration::from_millis(1200) {
                 return Err(E_FAIL.into());
             }
-            if act(h, &have, &receive, if seen { 300 } else { 60 }) {
+            if act(h, &have, &receive, if seen && ready { 300 } else { 60 }) {
                 publish(h, vec![]);
                 // Until the original is gone too, or it would come right back.
                 let since = Instant::now();
@@ -291,17 +386,20 @@ fn read_windows(items: &[IUIAutomationElement], send: &Sender<(usize, Press)>) -
     let mut inputs = HashSet::new();
     for e in items {
         let (id, name) = unsafe { (e.CachedAutomationId().unwrap_or_default().to_string(), e.CachedName().unwrap_or_default().to_string()) };
+        // Some versions of Windows number the parts: "Title2".
+        let id = id.trim_end_matches(|c: char| c.is_ascii_digit());
         if id.ends_with("ToastView") {
-            let toast = Toast { app: String::new(), title: String::new(), body: String::new(), verbs: vec![], launch: None, index: out.len(), press: send.clone() };
-            out.push(Read { toast, open: e.clone(), verbs: vec![], dismiss: None });
+            let toast = Toast { app: String::new(), title: String::new(), body: String::new(), verbs: vec![], launch: None, picture: None, index: out.len(), press: send.clone() };
+            out.push(Read { toast, open: e.clone(), verbs: vec![], dismiss: None, hero: None });
             continue;
         }
         let n = out.len();
         let Some(r) = out.last_mut() else { continue };
-        match id.as_str() {
+        match id {
             "SenderName" => r.toast.app = name,
             "Title" => r.toast.title = name,
             "MessageText" => r.toast.body = join(&r.toast.body, &name),
+            _ if id.ends_with("HeroImage") => r.hero = unsafe { e.CachedBoundingRectangle() }.ok(),
             "DismissButton" => r.dismiss = Some(e.clone()),
             "VerbButton" if !name.is_empty() => {
                 r.toast.verbs.push(name);
@@ -322,10 +420,12 @@ fn read_windows(items: &[IUIAutomationElement], send: &Sender<(usize, Press)>) -
     out
 }
 
-/// A web page: its first text is who, the others are what.
+/// A web page: its first text is who, the others are what. Zalo's close button comes last, and its cross is the letter
+/// "b" of an icon font.
 fn read_self_drawn(items: &[IUIAutomationElement], app: &str, send: &Sender<(usize, Press)>) -> Vec<Read> {
     let texts: Vec<(String, &IUIAutomationElement)> = items
         .iter()
+        .take_while(|e| unsafe { e.CachedAutomationId() }.is_ok_and(|id| id != "closebtn"))
         .filter(|e| unsafe { e.CachedControlType() } == Ok(UIA_TextControlTypeId))
         .map(|e| (unsafe { e.CachedName() }.unwrap_or_default().to_string().trim().to_owned(), e))
         .filter(|t| !t.0.is_empty())
@@ -334,10 +434,24 @@ fn read_self_drawn(items: &[IUIAutomationElement], app: &str, send: &Sender<(usi
     let texts = if texts.len() > 1 && texts[0].0.eq_ignore_ascii_case(app) { &texts[1..] } else { &texts[..] };
     let Some((title, open)) = texts.first() else { return vec![] };
     let body = texts[1..].iter().fold(String::new(), |b, t| join(&b, &t.0));
-    let toast = Toast { app: app.into(), title: title.clone(), body, verbs: vec![], launch: installed(app), index: 0, press: send.clone() };
-    vec![Read { toast, open: (*open).clone(), verbs: vec![], dismiss: None }]
+    let toast = Toast { app: app.into(), title: title.clone(), body, verbs: vec![], launch: installed(app), picture: None, index: 0, press: send.clone() };
+    vec![Read { toast, open: (*open).clone(), verbs: vec![], dismiss: None, hero: None }]
 }
 
 fn join(a: &str, b: &str) -> String {
     if a.is_empty() || b.is_empty() { format!("{a}{b}") } else { format!("{a} {b}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crops_what_is_inside() {
+        let px = (0..12u8).flat_map(|i| [i, i, i, 0]).collect();
+        let all = (Image { w: 4, h: 3, px }, RECT { left: 10, top: 20, right: 14, bottom: 23 });
+        let c = crop(&all, &RECT { left: 12, top: 21, right: 99, bottom: 99 }).unwrap();
+        assert_eq!((c.w, c.h, c.px.chunks(4).map(|p| (p[0], p[3])).collect::<Vec<_>>()), (2, 2, vec![(6, 255), (7, 255), (10, 255), (11, 255)]));
+        assert!(crop(&all, &RECT { left: 50, top: 0, right: 60, bottom: 9 }).is_none());
+    }
 }

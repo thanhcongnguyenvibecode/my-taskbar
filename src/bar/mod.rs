@@ -60,6 +60,10 @@ const TIMER_MINUTE: usize = 2;
 const TIMER_COVER: usize = 3;
 const TIMER_SPRING: usize = 4;
 const TIMER_SHOT: usize = 5;
+const TIMER_TONE: usize = 6;
+/// Above the strip the bar's glass sees its colour already this far up, dip: what scrolls there must not flicker in the
+/// bar's upper rim. Tooltips are higher.
+const CALM: f32 = 20.0;
 
 // Which panel is open, so that a second click on its button closes it.
 const CALENDAR: u32 = 1;
@@ -226,11 +230,11 @@ impl Bar {
 
     /// Is there anything to draw?
     pub fn busy(&self) -> bool {
-        self.dirty || self.animating() || [&self.panel, &self.banner].iter().any(|p| p.dirty && p.visible())
+        self.dirty || self.strip_dirty || self.animating() || [&self.panel, &self.banner].iter().any(|p| p.dirty && p.visible())
     }
 
     fn animating(&self) -> bool {
-        self.visible && (self.flights.active() || self.amount != self.wave() || self.heat != self.hot.is_some() as u8 as f32 || self.apps.iter().any(|a| a.bounce.is_some()))
+        self.visible && (self.flights.active() || self.strip.turning() || self.amount != self.wave() || self.heat != self.hot.is_some() as u8 as f32 || self.apps.iter().any(|a| a.bounce.is_some()))
     }
 
     /// Icons rise only while the mouse is among them: over the small buttons they would crowd what is being aimed at.
@@ -351,16 +355,12 @@ impl Bar {
     fn look(&self) {
         let Some(gpu) = &self.gpu else { return };
         let mut r = self.seen;
-        // As wide as the screen and as tall as a panel would be some 30 MB: below an open one the strip keeps its picture.
-        if let Some(strip) = self.strip.rect.filter(|_| self.panel.owner().is_none()) {
-            r = union(r, strip);
-        }
         for p in [&self.panel, &self.banner] {
             if p.owner().is_some() {
                 r = union(r, clip(p.rect(), self.monitor));
             }
         }
-        gpu.watch(r);
+        gpu.watch(r, self.strip.rect.map(|s| s.top));
     }
 
     /// Fill the edge below the windows, or stop doing so.
@@ -373,9 +373,6 @@ impl Bar {
         let behind = self.flights.ground.and_then(|_| apps::cover_bottom(&m, edge));
         let on = behind.is_some();
         if self.strip.place(on.then_some(RECT { top: edge, ..m }), behind.unwrap_or_default()) {
-            if let Some(g) = &self.gpu {
-                g.extend(on.then_some(edge));
-            }
             self.look();
             (self.dirty, self.strip_dirty, self.panel.dirty) = (true, true, true);
         }
@@ -624,7 +621,8 @@ impl Bar {
                 let icon = t.launch.as_ref().and_then(|l| apps::shell_icon(&gpu.d2d, &self.wic, l, px));
                 let on_bar = || self.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&t.app)).and_then(|a| if let Icon::Known(i) = &a.icon { i.clone() } else { None });
                 let icon = icon.or_else(on_bar);
-                (t, icon)
+                let photo = t.picture.as_ref().and_then(|p| gpu.bitmap(p.w, p.h, &p.px).ok()?.cast().ok());
+                (t, icon, photo)
             })
             .collect();
         let view = Toasts::new(all, &self.dw, &self.panel_fonts);
@@ -643,12 +641,28 @@ impl Bar {
         // Glass also bends and blurs in what lies this far around it.
         let edge = (48.0 * self.s) as i32;
         let near = |w: RECT| r.left < w.right + edge && r.right > w.left - edge && r.top < w.bottom + edge && r.bottom > w.top - edge;
-        self.dirty |= near(self.win);
-        self.strip_dirty |= self.strip.rect.is_some_and(near);
+        // On the strip the bar has a colour behind it, and only a tooltip reaches above.
+        self.dirty |= near(self.win) && (self.strip.tone.is_none() || self.tip.is_some());
         let Some(gpu) = &self.gpu else { return };
         for p in [&mut self.panel, &mut self.banner] {
             let behind = clip(p.rect(), self.monitor);
             p.backdrop(gpu, &self.panel_fonts, self.light, &behind, near(p.rect()));
+        }
+    }
+
+    /// Pass the colour above the strip on to it.
+    fn hear_tone(&mut self) {
+        let first = self.strip.tone.is_none();
+        // What flies is in the picture too, and is not what the strip belongs to.
+        if self.flights.active() && !first {
+            return;
+        }
+        let Some(tone) = self.gpu.as_ref().and_then(Gpu::tone) else { return };
+        if self.strip.hear(tone) {
+            unsafe { SetTimer(Some(self.input), TIMER_TONE, 250, None) };
+        }
+        if first && self.strip.tone.is_some() {
+            (self.dirty, self.strip_dirty, self.panel.dirty) = (true, true, true);
         }
     }
 
@@ -802,9 +816,10 @@ impl Bar {
         }
         match e.msg {
             WM_BACKDROP => {
-                if let Some(changed) = self.gpu.as_ref().map(Gpu::changed) {
+                if let Some(changed) = self.gpu.as_ref().map(Gpu::changed).filter(|r| *r != RECT::default()) {
                     self.backdrop_changed(changed);
                 }
+                self.hear_tone();
                 // A window maximized or moved away changes the picture, and nothing else tells.
                 if !std::mem::replace(&mut self.cover_due, true) {
                     unsafe { SetTimer(Some(self.input), TIMER_COVER, 120, None) };
@@ -814,6 +829,10 @@ impl Bar {
                 let _ = unsafe { KillTimer(Some(self.input), TIMER_COVER) };
                 self.cover_due = false;
                 self.cover();
+            }
+            WM_TIMER if e.w.0 == TIMER_TONE => {
+                let _ = unsafe { KillTimer(Some(self.input), TIMER_TONE) };
+                self.strip.settle();
             }
             WM_SHOT => drop(unsafe { SetTimer(Some(self.input), TIMER_SHOT, screenshot::STAY, None) }),
             WM_TIMER if e.w.0 == TIMER_SHOT => {
@@ -918,16 +937,32 @@ impl Bar {
         if self.flights.at_window() {
             self.cover();
         }
+        if self.strip.turning() {
+            self.strip.step();
+            (self.dirty, self.strip_dirty) = (true, true);
+        }
+        if let Some(gpu) = &self.gpu {
+            let open = self.panel.owner().is_some() || self.banner.owner().is_some();
+            let ground = self.strip.rect.zip(self.strip.tone);
+            let up = if open { 0 } else { (CALM * self.s) as i32 };
+            gpu.extend(ground.map(|(r, tone)| (r.top - up, tone)));
+            gpu.slow(ground.is_some() && !open && self.tip.is_none() && !self.flights.active());
+            self.flights.tone = self.strip.tone.unwrap_or(self.flights.tone);
+        }
         if self.flights.active()
             && let Some(gpu) = &self.gpu
         {
             self.flights.step(gpu, self.strip.ready()).into_iter().for_each(raise);
+            if !self.flights.active() {
+                self.strip.uncovered();
+                self.hear_tone();
+            }
         }
         // Several windows in one frame: only the last one waits for the monitor.
         let panel = self.panel.dirty && self.panel.visible();
         if std::mem::take(&mut self.strip_dirty)
             && let Some(gpu) = &self.gpu
-            && let Err(e) = self.strip.paint(gpu, self.s, self.light, !self.flights.active())
+            && let Err(e) = self.strip.paint(gpu, !self.flights.active())
         {
             return self.lost(e);
         }

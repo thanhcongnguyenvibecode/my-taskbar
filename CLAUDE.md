@@ -16,7 +16,8 @@ Taskbar liquid glass kiểu macOS cho Windows, viết bằng Rust, thay thế ta
 Đã xong: thanh, khay hệ thống, lịch, trung tâm điều khiển, menu, thông báo kính, kéo thả tệp, dải lấp dưới cửa sổ lớn, bảng Start, cài đặt / gỡ,
 cập nhật OTA. Bộ cài: `dist\MyTaskbar-Setup.exe`.
 
-Trên máy người dùng: thanh chạy từ `target\release\my-taskbar.exe` (chưa cài bằng bộ cài), và khóa Run `My Taskbar` trỏ tới đúng tệp đó.
+Hai máy của người dùng: laptop ở nhà (2560x1600, 165 Hz, Intel UHD) chạy thanh từ `target\release\my-taskbar.exe`, khóa Run `My Taskbar` trỏ tới đó;
+PC (2560x1440, 59 Hz, RTX 3060, không pin) cài bằng bộ cài.
 
 **Chưa làm / chờ người dùng quyết định**
 - Kho GitHub `thanhcongnguyenvibecode/my-taskbar` **công khai**; bản phát hành đầu tiên là v1.3.0 (23/12/2026), OTA tải từ đó.
@@ -28,10 +29,10 @@ Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa mà
 
 **Chưa kiểm chứng**
 - Bảng Start: các mục Ngủ, Khóa, Đăng xuất, Khởi động lại, Tắt máy (**đừng tự bấm khi thử**); gõ tiếng Việt bằng bộ gõ thật.
-- Thông báo Zalo với tin nhắn thật (mới thử bằng cửa sổ giả lập). Người dùng được nhờ xem giúp tên và nội dung có đúng không.
+- Ảnh xem trước trong thông báo của Snipping Tool thật (mới thử bằng thông báo giả lập). Thông báo Zalo thật đã đúng (24/12/2026).
 - Kéo tệp thật vào Illustrator (mới xác nhận Illustrator 2022 nhận tệp ảnh).
 - Bấm các công tắc Wi-Fi, Bluetooth, máy bay, phát Wi-Fi: mới xác nhận đọc đúng trạng thái. **Đừng tự bấm khi thử, sẽ mất mạng.**
-- PC không có pin thật và "Mạng dây"; theme sáng với giao diện mới; dải lấp với hai cửa sổ cạnh nhau.
+- "Mạng dây"; theme sáng với giao diện mới; dải lấp với hai cửa sổ cạnh nhau.
 - Windows 10, máy khác, màn hình ngoài, đổi độ phân giải, sleep / resume, Explorer khởi động lại, tự chạy sau khi đăng nhập thật.
 
 **Giới hạn đã biết**
@@ -79,7 +80,11 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Icon ứng dụng đọc ở luồng khác (`apps::load_icons`): một icon có thể mất 80 ms. Vài khung 30-70 ms ở lần chạy đầu của một exe mới là driver biên dịch shader.
 - Đã thử, không đáng: giảm lấy mẫu ở viền kính (bớt ~10 % GPU khi rê chuột), đổi bộ lọc vẽ icon (không đổi).
 - Cửa sổ rộng hết màn hình bay cùng dải lấp bên dưới (`ground` trong `flight.rs`); hình chỉ được bỏ khi dải thật đã hiện được 60 ms (`SETTLE`), nếu không hình nền lộ ra một khung.
-- Khi bảng mở, vùng chụp nền không tính dải lấp (`Bar::look`): vừa rộng vừa cao thì tốn thêm khoảng 30 MB.
+- Dải lấp là **một màu phẳng**, không phản chiếu: bản phản chiếu chạy sau nội dung đang cuộn nên trông như lag. Màu là màu gặp nhiều nhất ở hàng điểm ảnh
+  ngay trên mép (`most` trong `capture.rs`), chỉ đổi khi đã đứng yên 250 ms, hoặc ngay khi cửa sổ khác lên thay (`strip.rs`). Kính của thanh thấy cùng màu đó
+  (`Gpu::extend`), nên cuộn trang không làm thanh vẽ lại; lúc đó nền chỉ được xem 10 lần mỗi giây (`Gpu::slow`).
+- Dải nhớ màu của từng cửa sổ (`Strip::known`): chờ chụp được màu mới thì mỗi lần thu nhỏ / mở lại dải nháy màu cũ khoảng 0,2 giây. Trong lúc cửa sổ bay,
+  màu nghe được bị bỏ qua (`Bar::hear_tone`), vì hình đang bay cũng nằm trong ảnh chụp. Cửa sổ gặp lần đầu vẫn phải chờ.
 - Ảnh nền chia sẻ chỉ bằng nửa cỡ mỗi chiều (`capture.rs`, và `- 1` ở mip trong `glass.hlsl`): đã so ảnh, kính không khác.
 - `Surface::kept` giữ lớp kính đã vẽ: nền và `Glass` không đổi thì khung sau chỉ chép lại. Thêm gì vào shader phụ thuộc thời gian thì phải đưa vào `Glass`.
 - Đổi vùng chụp **không** tạo lại duplication (mất ~40 ms): khung nào cũng chứa cả màn hình. Chỉ tạo lại khi 500 ms không có khung mới.
@@ -96,6 +101,10 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Tiến trình canh giữ phải là con của Explorer (`spawn_under_explorer`), nếu không đóng terminal sẽ giết cả hai và mất taskbar.
 - Khi thoát gọi `TerminateProcess`: giải phóng đối tượng GPU từng mất vài giây.
 - Cửa sổ thông báo của Windows luôn "visible", chỉ bị cloak: phải nghe `EVENT_OBJECT_UNCLOAKED`. `EnumWindows` không liệt kê nó, dùng `FindWindowExW`.
+- Tên các ô chữ trong thông báo Windows khác nhau theo máy: `Title` hoặc `Title2`, `MessageText` hoặc `MessageText2`. `toasts.rs` bỏ số ở cuối.
+- Ảnh lớn trong thông báo (ảnh vừa chụp) lấy bằng `PrintWindow` từ bản gốc đang trong suốt. Ô ảnh luôn có trong cây UI Automation và chỉ có kích thước
+  sau chữ một chút: thông báo chờ tới 250 ms để biết có ảnh không, rồi tới 800 ms cho ảnh tải xong; hiện sớm hơn thì nó nháy hai lần.
+- Nút đóng trong thông báo Zalo (`closebtn`) là chữ "b" của một font icon: UI Automation đọc nó như nội dung. `popup.html` dựng giống trang thật của Zalo.
 - Zalo trên PC **không** dùng thông báo Windows mà tự vẽ cửa sổ 354x82 (Electron), nội dung chỉ đọc được khi đang hiện.
 - Thông báo gốc chỉ được làm trong suốt, vẫn là bản chính: bấm trên bản kính sẽ được chuyển sang nó. Không đọc được chữ
   trong 1,2 giây (`toasts.rs`) thì trả lại bản gốc: app vừa khởi động có thể trả lời chậm hơn mốc đó ở lần đầu.
@@ -110,7 +119,7 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 
 **Khi làm việc trong phiên trợ lý**
 - Ghi vào HKCU hoặc AppData từ shell của phiên có thể chỉ vào **bản sao riêng của ứng dụng Claude**. Cần registry thật thì dùng tab Terminal của người dùng.
-- Bật thanh cho người dùng bằng `explorer.exe "D:\Code\My Taskbar\target\release\my-taskbar.exe"`, đừng chạy từ shell.
+- Bật thanh cho người dùng bằng `explorer.exe "<thư mục dự án>\target\release\my-taskbar.exe"`, đừng chạy từ shell.
 - Thanh đang chạy sẽ khóa `target\release\my-taskbar.exe`: tắt nó trước khi build bản release, và **bật lại khi xong**.
 - Chỉ có một bản chạy cùng lúc (mutex); bản thứ hai tự thoát.
 

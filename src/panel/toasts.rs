@@ -19,6 +19,9 @@ const BODY_MAX: f32 = 54.0;
 struct Card {
     toast: Toast,
     icon: Option<ID2D1Bitmap>,
+    photo: Option<ID2D1Bitmap>,
+    /// Height of the photo above the text, with the gap below it.
+    above: f32,
     body: f32,
     height: f32,
 }
@@ -35,13 +38,14 @@ const VERB: u32 = 2;
 const MAX_VERBS: usize = 3;
 
 impl Toasts {
-    pub fn new(toasts: Vec<(Toast, Option<ID2D1Bitmap>)>, dw: &IDWriteFactory, fonts: &Fonts) -> Toasts {
+    pub fn new(toasts: Vec<(Toast, Option<ID2D1Bitmap>, Option<ID2D1Bitmap>)>, dw: &IDWriteFactory, fonts: &Fonts) -> Toasts {
         let cards = toasts
             .into_iter()
-            .map(|(toast, icon)| {
+            .map(|(toast, icon, photo)| {
+                let above = photo.as_ref().map_or(0.0, |p| unsafe { p.GetSize() }.height * (W - 2.0 * PAD) / unsafe { p.GetSize() }.width + 10.0);
                 let body = if toast.body.is_empty() { 0.0 } else { text_height(dw, fonts, &toast.body, Font::Body, TEXT_W, BODY_MAX) };
                 let verbs = if toast.verbs.is_empty() { 0.0 } else { VERB_H + 10.0 };
-                Card { height: (PAD + 36.0 + body).max(PAD + ICON) + verbs + PAD, toast, icon, body }
+                Card { height: above + (PAD + 36.0 + body).max(PAD + ICON) + verbs + PAD, toast, icon, photo, above, body }
             })
             .collect();
         Toasts { cards, dw: dw.clone() }
@@ -68,6 +72,11 @@ impl View for Toasts {
             }
             // The whole card opens it. No highlight: it would flood the glass.
             ui.hits.push((rect(0.0, y, W, c.height), id + OPEN));
+            if let Some(p) = &c.photo {
+                ui.photo(p, rect(PAD, y + PAD, W - 2.0 * PAD, c.above - 10.0), 12.0);
+            }
+            let end = y + c.height;
+            y += c.above;
             let icon = rect(PAD, y + PAD, ICON, ICON);
             match &c.icon {
                 Some(b) => ui.image(b, icon),
@@ -93,12 +102,12 @@ impl View for Toasts {
             let n = t.verbs.len().min(MAX_VERBS);
             let w = (W - 2.0 * PAD - 8.0 * (n.max(1) - 1) as f32) / n.max(1) as f32;
             for (k, verb) in t.verbs.iter().take(n).enumerate() {
-                let r = rect(PAD + k as f32 * (w + 8.0), y + c.height - PAD - VERB_H, w, VERB_H);
+                let r = rect(PAD + k as f32 * (w + 8.0), end - PAD - VERB_H, w, VERB_H);
                 ui.card(r, VERB_H / 2.0);
                 ui.button(r, id + VERB + k as u32, VERB_H / 2.0);
                 ui.text(verb, Font::Body, Align::Center, rect(r.left + 8.0, r.top, w - 16.0, VERB_H));
             }
-            y += c.height;
+            y = end;
         }
     }
 

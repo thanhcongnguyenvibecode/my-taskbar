@@ -55,6 +55,8 @@ struct Flight {
     open: RECT,
     /// It stands on the strip along the edge of the screen, which then flies with it: down to this row.
     ground: Option<i32>,
+    /// The colour of that strip.
+    tone: [f32; 3],
     /// 0 at the window, 1 in the icon.
     t: f32,
     stage: Stage,
@@ -75,11 +77,13 @@ pub struct Flights {
     area: RECT,
     /// The edge of the screen that the strip fills below large windows, if it does now.
     pub ground: Option<RECT>,
+    /// The colour it has there now.
+    pub tone: [f32; 3],
     /// Icons on screen, by window.
     icons: HashMap<isize, RECT>,
     now: Vec<Flight>,
-    /// Pictures of minimized windows, and where those were.
-    kept: Vec<(HWND, Picture, RECT)>,
+    /// Pictures of minimized windows, where those were, and the colour of the strip below.
+    kept: Vec<(HWND, Picture, RECT, [f32; 3])>,
     last: Instant,
     /// When the strip was last not ready.
     bare: Instant,
@@ -154,11 +158,11 @@ impl Flights {
         let sky = window::create(WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP)?;
         NOTIFY.store(notify.0 as isize, SeqCst);
         unsafe { SetWinEventHook(EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTURESTART, None, Some(on_capture), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
-        Ok(Flights { sky, bar, surface: None, area: RECT::default(), ground: None, icons: HashMap::new(), now: vec![], kept: vec![], last: Instant::now(), bare: Instant::now() })
+        Ok(Flights { sky, bar, surface: None, area: RECT::default(), ground: None, tone: [0.0; 3], icons: HashMap::new(), now: vec![], kept: vec![], last: Instant::now(), bare: Instant::now() })
     }
 
     /// Put `picture` over the place of `h`, or into its icon. `false`: nothing flies.
-    fn start(&mut self, gpu: &Gpu, h: HWND, picture: Picture, open: RECT, up: bool) -> bool {
+    fn start(&mut self, gpu: &Gpu, h: HWND, picture: Picture, open: RECT, tone: [f32; 3], up: bool) -> bool {
         // Programs run as administrator do not let this one change them: they keep the animation of Windows.
         let Some(icon) = self.icons.get(&(h.0 as isize)).filter(|_| native_animation(h, false)) else { return false };
         let first = self.now.is_empty();
@@ -166,7 +170,7 @@ impl Flights {
         let place = union(RECT { bottom: ground.unwrap_or(open.bottom), ..open }, *icon);
         self.area = if first { place } else { union(self.area, place) };
         let (t, stage) = if up { (1.0, Stage::Up) } else { (0.0, Stage::Waiting(Instant::now())) };
-        self.now.push(Flight { hwnd: h, picture, open, ground, t, stage });
+        self.now.push(Flight { hwnd: h, picture, open, ground, tone, t, stage });
         self.last = Instant::now();
         let a = self.area;
         unsafe {
@@ -197,7 +201,7 @@ impl Flights {
         if let Some(open) = frame_of(h).filter(|r| in_sight(h, r))
             && let Ok(picture) = gpu.photo(&open, coarse(&open))
         {
-            self.start(gpu, h, picture, open, false);
+            self.start(gpu, h, picture, open, self.tone, false);
         }
     }
 
@@ -211,8 +215,8 @@ impl Flights {
             return true;
         }
         let Some(i) = self.kept.iter().position(|k| k.0 == h) else { return false };
-        let (_, picture, open) = self.kept.remove(i);
-        wanted() && self.start(gpu, h, picture, open, true)
+        let (_, picture, open, tone) = self.kept.remove(i);
+        wanted() && self.start(gpu, h, picture, open, tone, true)
     }
 
     fn draw(&mut self, gpu: &Gpu) -> Result<()> {
@@ -246,7 +250,7 @@ impl Flights {
                     None => 0.0,
                 };
                 let ground = f.ground.filter(|_| bar.is_none()).map_or(0.0, row);
-                Some((&f.picture, Glass { pill: local(&f.open), bg: local(icon), opt: [top, bottom, bend, from], tint: [ground, 0.0, 0.0, 0.0], ..Default::default() }))
+                Some((&f.picture, Glass { pill: local(&f.open), bg: local(icon), opt: [top, bottom, bend, from], tint: [ground, f.tone[0], f.tone[1], f.tone[2]], ..Default::default() }))
             })
             .collect()
     }
@@ -257,7 +261,7 @@ impl Flights {
         if f.stage == Stage::Down
             && let Ok(small) = gpu.smaller(&f.picture)
         {
-            self.kept.push((f.hwnd, small, f.open));
+            self.kept.push((f.hwnd, small, f.open, f.tone));
             if self.kept.len() > KEEP {
                 self.kept.remove(0);
             }
