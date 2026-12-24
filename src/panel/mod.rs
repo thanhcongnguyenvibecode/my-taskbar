@@ -4,10 +4,13 @@
 pub mod calendar;
 pub mod control;
 pub mod menu;
+pub mod preview;
 pub mod start;
 pub mod toasts;
 
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -62,6 +65,10 @@ pub trait View {
     }
     /// What it shows changed in the background.
     fn refresh(&mut self) {}
+    /// Windows to show live, and where. Does not change while the panel is open.
+    fn thumbs(&self) -> Vec<(HWND, D2D_RECT_F)> {
+        vec![]
+    }
     /// Is something moving, so that the next frame is needed too?
     fn moving(&self) -> bool {
         false
@@ -74,6 +81,14 @@ pub enum Place {
     Above(i32, i32),
     /// A corner here, to whichever side there is room.
     Corner(POINT),
+}
+
+/// `size` as large as it fits into the middle of `r`.
+fn centred(r: RECT, size: SIZE) -> RECT {
+    let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    let k = (w / size.cx.max(1) as f32).min(h / size.cy.max(1) as f32);
+    let (x, y) = (((w - size.cx as f32 * k) / 2.0) as i32, ((h - size.cy as f32 * k) / 2.0) as i32);
+    RECT { left: r.left + x, top: r.top + y, right: r.right - x, bottom: r.bottom - y }
 }
 
 /// Room around the glass for its shadow, dip.
@@ -94,7 +109,9 @@ pub struct Panel {
     rect: RECT,
     s: f32,
     shown: bool,
-    hits: Vec<(windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, u32)>,
+    hits: Vec<(D2D_RECT_F, u32)>,
+    /// The compositor's handles of `View::thumbs`.
+    thumbs: Vec<isize>,
     hover: Option<u32>,
     /// A menu is open for what `hover` says: that stays lit.
     held: bool,
@@ -106,7 +123,7 @@ pub struct Panel {
 impl Panel {
     pub fn new(passive: bool) -> Result<Panel> {
         let hwnd = window::create(WS_EX_NOREDIRECTIONBITMAP | if passive { WS_EX_NOACTIVATE } else { Default::default() })?;
-        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], hover: None, held: false, sliding: None, turn: 0 })
+        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], thumbs: vec![], hover: None, held: false, sliding: None, turn: 0 })
     }
 
     pub fn owner(&self) -> Option<u32> {
@@ -154,6 +171,29 @@ impl Panel {
             // Its buffers are not kept for next time.
             (self.surface, self.shown, self.dirty) = (None, false, false);
             self.hits.clear();
+            for t in self.thumbs.drain(..) {
+                let _ = unsafe { DwmUnregisterThumbnail(t) };
+            }
+        }
+    }
+
+    /// Have the compositor put the live windows in their places.
+    fn show_thumbs(&mut self) {
+        for (window, r) in self.view.iter().flat_map(|v| v.thumbs()) {
+            unsafe {
+                let Ok(t) = DwmRegisterThumbnail(self.hwnd, window) else { continue };
+                self.thumbs.push(t);
+                let px = |v: f32| ((v + EDGE) * self.s).round() as i32;
+                let place = RECT { left: px(r.left), top: px(r.top), right: px(r.right), bottom: px(r.bottom) };
+                let how = DWM_THUMBNAIL_PROPERTIES {
+                    dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
+                    rcDestination: DwmQueryThumbnailSourceSize(t).map_or(place, |s| centred(place, s)),
+                    opacity: 255,
+                    fVisible: true.into(),
+                    ..Default::default()
+                };
+                let _ = DwmUpdateThumbnailProperties(t, &how);
+            }
         }
     }
 
@@ -176,8 +216,10 @@ impl Panel {
         if self.paint(gpu, fonts, light).is_err() {
             return self.close();
         }
+        self.show_thumbs();
         if let Some(s) = &self.surface {
-            let _ = gpu.appear(s, 12.0 * self.s);
+            // The live windows do not rise with it.
+            let _ = gpu.appear(s, if self.thumbs.is_empty() { 12.0 * self.s } else { 0.0 });
         }
         unsafe {
             let _ = ShowWindow(self.hwnd, if self.passive { SW_SHOWNOACTIVATE } else { SW_SHOW });

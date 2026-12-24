@@ -28,6 +28,8 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
+- Xem trước cửa sổ: hơn 8 cửa sổ; cửa sổ chạy quyền quản trị. Người dùng thấy lần hiện đầu hơi chậm, nhưng chấp nhận (24/12/2026).
+- Cửa sổ bay dưới ghi chú: mới thử bằng cửa sổ thử; Illustrator thật và nút thu nhỏ của cửa sổ bị che thì chưa.
 - Bảng Start: hộp thoại Gỡ cài đặt của ứng dụng Store; Chạy với quyền quản trị; mở tệp gần đây từ menu. Phần còn lại của menu chuột phải đã thử (24/12/2026).
 - Bảng Start: các mục Ngủ, Khóa, Đăng xuất, Khởi động lại, Tắt máy (**đừng tự bấm khi thử**); gõ tiếng Việt bằng bộ gõ thật.
 - Ảnh xem trước trong thông báo của Snipping Tool thật (mới thử bằng thông báo giả lập). Thông báo Zalo thật đã đúng (24/12/2026).
@@ -62,7 +64,7 @@ gọi `Bar::handle`, rồi `Bar::frame` nếu có gì cần vẽ. Không có gì
 | `WM_VERBS` (+11) | `system/verbs.rs` | Shell đã trả lời chuột phải trên một ứng dụng của bảng Start có những lệnh gì |
 
 Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (Start / lịch / điều khiển / menu,
-nhận tiêu điểm), `popup` (menu cạnh bảng Start, không lấy tiêu điểm: phím tới `panel` rồi mới chuyển sang nó), `banner` (thông báo, không lấy tiêu điểm), `strip` (dải lấp đáy màn hình, nằm ngay sau cửa sổ lớn),
+nhận tiêu điểm), `popup` (menu cạnh bảng Start, không lấy tiêu điểm: phím tới `panel` rồi mới chuyển sang nó), `preview` (xem trước cửa sổ, không lấy tiêu điểm), `banner` (thông báo, không lấy tiêu điểm), `strip` (dải lấp đáy màn hình, nằm ngay sau cửa sổ lớn),
 `sky` (`bar/flight.rs`: chỉ hiện trong lúc cửa sổ bị hút vào / chui ra khỏi icon, nằm ngay sau `view`, chuột đi xuyên qua; đoạn trong thanh do chính thanh vẽ, trên kính và dưới icon).
 
 Tiến trình thứ hai, `my-taskbar.exe --guard <pid>`, chờ thanh kết thúc theo bất kỳ cách nào rồi hiện lại taskbar Windows và thông báo gốc.
@@ -94,6 +96,8 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Đổi vùng chụp **không** tạo lại duplication (mất ~40 ms): khung nào cũng chứa cả màn hình. Chỉ tạo lại khi 500 ms không có khung mới.
 - `backdrop_changed` chỉ vẽ lại cửa sổ nằm gần chỗ nền vừa đổi (`Shared::changed`). Cửa sổ kính mới phải được thêm vào đó.
 - Chữ được dàn một lần rồi giữ trong `Fonts::done`. Đừng đo thời gian một khung bằng cách chờ GPU xong: nó gồm cả chờ màn hình (5 ms ở 165 Hz); hãy đếm khung.
+- Xem trước cửa sổ (`panel/preview.rs`) dùng DWM thumbnail: hình sống, không tốn RAM của thanh. Thumbnail nằm **dưới** những gì DirectComposition vẽ, nên bảng khoét một
+  lỗ bo góc (`Ui::hole`) đúng bằng hình; lỗ lớn hơn hình thì nhìn xuyên xuống nền. Bảng khác muốn có hình sống: trả về `View::thumbs`.
 - Khay thu gọn chỉ giữ một icon (`tray::kept`), theo ý người dùng: có app xoay icon liên tục (DisplayCAL: 8 hình), mỗi hình làm thanh vẽ lại.
 - Icon từ shell là alpha thường, phải đổi sang premultiplied, nếu không viền bị răng cưa.
 - Shader được biên dịch trong `build.rs`; lúc chạy không nạp `d3dcompiler`.
@@ -106,6 +110,9 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Ảnh bay mờ hơn cửa sổ thật, nên cắt thẳng sang cửa sổ trông như giật. Khi mở lại, cửa sổ thật được gọi lên **trước** khi ảnh tới nơi (`ASK`), có 40 ms để tự vẽ
   (`PAINT`), rồi ảnh tan dần (`FADE`). Cửa sổ phải nằm sau `sky` cả lúc được đưa lên (`raise_behind`), nếu không nó nháy nét một khung. Chỉ ảnh của cửa sổ
   thu nhỏ gần nhất giữ nguyên cỡ chụp.
+- Có cửa sổ khác nằm trên (ví dụ một ghi chú luôn nổi trên cùng) thì chụp màn hình sẽ dính nó. Khi đó `flight.rs` xin hình từ chính cửa sổ (`system/print.rs`, `PrintWindow`,
+  15-50 ms, Illustrator 80-115 ms) ở luồng khác, chờ tối đa 150 ms (`ANSWER`), quá thì dùng hoạt ảnh gốc. `sky` phải là topmost **trước** khi được đặt sau ghi chú: đặt sau cửa sổ topmost
+  cuối cùng thì nó thành cửa sổ thường, và cửa sổ mở lại nhảy lên trên nó.
 - Tiến trình canh giữ phải là con của Explorer (`spawn_under_explorer`), nếu không đóng terminal sẽ giết cả hai và mất taskbar.
 - Khi thoát gọi `TerminateProcess`: giải phóng đối tượng GPU từng mất vài giây.
 - Cửa sổ thông báo của Windows luôn "visible", chỉ bị cloak: phải nghe `EVENT_OBJECT_UNCLOAKED`. `EnumWindows` không liệt kê nó, dùng `FindWindowExW`.
@@ -155,6 +162,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `screenshot.ps1` | Thanh có trong ảnh Win+PrtSc và Win+Shift+S. **Bấm phím thật**: chỉ chạy khi máy rảnh; tự xóa ảnh nó tạo |
 | `sizes.ps1` | Chụp thanh và các bảng ở 100, 125, 200, 300 % và màn hình thấp |
 | `minimize.ps1` | Đường bay của cửa sổ khi thu nhỏ / mở lại. Mượn chuột 0,2 giây |
+| `covered.ps1` | Cửa sổ bay dưới một ghi chú luôn nổi trên cùng, ghi chú vẫn nguyên. Che màn hình vài giây, không đụng chuột |
 | `desktop.ps1` | Nút "Về màn hình chính". Thu nhỏ mọi cửa sổ trong chốc lát |
 | `notify.ps1` | Thông báo Windows, thông báo app tự vẽ, trả lại bản gốc khi thanh bị giết |
 | `drag.ps1` | Kéo thả thật. **Chiếm chuột** khoảng 15 giây: chỉ chạy khi người dùng không dùng máy (`idle.ps1` cho biết số ms từ lần chạm chuột / phím cuối) |

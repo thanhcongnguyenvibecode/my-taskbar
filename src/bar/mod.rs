@@ -34,6 +34,7 @@ use windows::core::*;
 use crate::panel::calendar::Calendar;
 use crate::panel::control::Control;
 use crate::panel::menu::{Item, Menu};
+use crate::panel::preview::Preview;
 use crate::panel::start::{self, Start};
 use crate::panel::toasts::Toasts;
 use crate::panel::{Panel, Place, View};
@@ -66,6 +67,9 @@ const TIMER_TONE: usize = 6;
 const TIMER_AHEAD: usize = 7;
 /// The shell takes too long to say what can be done with an app.
 const TIMER_VERBS: usize = 8;
+/// The mouse has rested on an app long enough to show its windows / has left both for long enough to hide them.
+const TIMER_PEEK: usize = 9;
+const TIMER_UNPEEK: usize = 10;
 /// Above the strip the bar's glass sees its colour already this far up, dip: what scrolls there must not flicker in the
 /// bar's upper rim. Tooltips are higher.
 const CALM: f32 = 20.0;
@@ -77,6 +81,7 @@ const MENU: u32 = 3;
 const TOASTS: u32 = 4;
 const START: u32 = 5;
 const POPUP: u32 = 6;
+const PREVIEW: u32 = 7;
 
 pub struct Bar {
     view: HWND,
@@ -86,6 +91,13 @@ pub struct Bar {
     popup: Panel,
     /// The app a menu was asked for, and where, until the shell has answered.
     asked: Option<(String, POINT)>,
+    /// The windows of the app under the mouse.
+    preview: Panel,
+    /// That app, from when the mouse is on it, and the windows shown.
+    peek: Option<Ident>,
+    peeked: Vec<HWND>,
+    /// The mouse is on neither: TIMER_UNPEEK runs.
+    leaving: bool,
     /// Notifications.
     banner: Panel,
     strip: Strip,
@@ -157,12 +169,13 @@ impl Bar {
             let panel = Panel::new(false)?;
             let banner = Panel::new(true)?;
             let popup = Panel::new(true)?;
+            let preview = Panel::new(true)?;
             let strip = Strip::new()?;
             SetLayeredWindowAttributes(input, COLORREF(0), 1, LWA_ALPHA)?;
             // The glass must see what is behind the bar, not the bar itself. Before Windows 10 2004 that is not
             // possible, and one picture has to do.
             if !still {
-                still = !screenshot::exclude(input, &[view, input, panel.hwnd, popup.hwnd, banner.hwnd, strip.hwnd]);
+                still = !screenshot::exclude(input, &[view, input, panel.hwnd, popup.hwnd, preview.hwnd, banner.hwnd, strip.hwnd]);
             }
             let _ = RegisterShellHookWindow(input);
             let _ = drop::accept(input);
@@ -174,6 +187,10 @@ impl Bar {
                 panel,
                 popup,
                 asked: None,
+                preview,
+                peek: None,
+                peeked: vec![],
+                leaving: false,
                 banner,
                 strip,
                 flights: Flights::new(view, input)?,
@@ -243,7 +260,7 @@ impl Bar {
 
     /// Is there anything to draw?
     pub fn busy(&self) -> bool {
-        self.dirty || self.strip_dirty || self.animating() || [&self.panel, &self.popup, &self.banner].iter().any(|p| p.dirty && p.visible())
+        self.dirty || self.strip_dirty || self.animating() || [&self.panel, &self.popup, &self.preview, &self.banner].iter().any(|p| p.dirty && p.visible())
     }
 
     fn animating(&self) -> bool {
@@ -301,6 +318,7 @@ impl Bar {
             self.drop_bitmaps(); // they belong to the old device
             self.panel.close();
             self.popup.close();
+            self.preview.close();
             self.banner.close();
             self.strip.hide();
             self.flights.clear().into_iter().for_each(raise);
@@ -366,6 +384,7 @@ impl Bar {
             if !stays {
                 self.panel.close(); // it was placed for the old layout
                 self.popup.close();
+                self.preview.close();
             }
         }
         self.place_input();
@@ -378,7 +397,7 @@ impl Bar {
     fn look(&self) {
         let Some(gpu) = &self.gpu else { return };
         let mut r = self.seen;
-        for p in [&self.panel, &self.popup, &self.banner] {
+        for p in [&self.panel, &self.popup, &self.preview, &self.banner] {
             if p.owner().is_some() {
                 r = union(r, clip(p.rect(), self.monitor));
             }
@@ -424,6 +443,7 @@ impl Bar {
         if visible != self.visible {
             self.visible = visible;
             self.close_panel();
+            self.close_preview();
             self.banner.close();
             if !visible {
                 self.flights.clear().into_iter().for_each(raise);
@@ -434,6 +454,7 @@ impl Bar {
         if self.apps.len() != count {
             self.layout();
         }
+        self.check_preview();
         self.cover();
         self.dirty = true;
     }
@@ -526,8 +547,104 @@ impl Bar {
         if self.tip.as_ref().map(|t| t.0) != kind {
             self.tip = kind.and_then(|k| Some((k, self.label(k)?)));
         }
-        if self.panel.owner().is_some() {
+        self.peek_at(kind);
+        if self.panel.owner().is_some() || self.preview.owner().is_some() {
             self.tip = None;
+        }
+    }
+
+    /// The mouse is on `kind` now: see to the preview.
+    fn peek_at(&mut self, kind: Option<Kind>) {
+        let calm = self.drag.is_none() && self.panel.owner().is_none();
+        let app = kind.filter(|_| calm).and_then(|k| if let Kind::App(i) = k { self.apps.get(i) } else { None }).filter(|a| !a.windows.is_empty());
+        let timer = |id, ms| _ = unsafe { SetTimer(Some(self.input), id, ms, None) };
+        let stop = |id| drop(unsafe { KillTimer(Some(self.input), id) });
+        let open = self.preview.owner().is_some();
+        match app.map(|a| a.id.clone()) {
+            Some(id) => {
+                if std::mem::take(&mut self.leaving) {
+                    stop(TIMER_UNPEEK);
+                }
+                if self.peek.as_ref() == Some(&id) {
+                    return;
+                }
+                self.peek = Some(id);
+                // Once one is open, the others follow the mouse at once.
+                if open { self.open_preview() } else { timer(TIMER_PEEK, 400) }
+            }
+            None if open => {
+                // Time enough to get from the icon to the preview.
+                if !std::mem::replace(&mut self.leaving, true) {
+                    timer(TIMER_UNPEEK, 300);
+                }
+            }
+            None => {
+                if self.peek.take().is_some() {
+                    stop(TIMER_PEEK);
+                }
+            }
+        }
+    }
+
+    /// Show the windows of the app `peek`.
+    fn open_preview(&mut self) {
+        let found = self.apps.iter().position(|a| Some(&a.id) == self.peek.as_ref() && !a.windows.is_empty());
+        let slot = found.and_then(|i| self.shown.iter().find(|s| s.kind == Kind::App(i)));
+        let (Some(i), Some(slot), Some(gpu)) = (found, slot, &self.gpu) else { return self.close_preview() };
+        let mut windows = self.apps[i].windows.clone();
+        // Not front-most first, or they would change places with every click.
+        windows.sort_by_key(|h| h.0 as isize);
+        let view = Preview::new(windows.iter().map(|h| (*h, apps::title(*h), apps::shape(*h))).collect(), (self.monitor.right - self.monitor.left) as f32 / self.s - 40.0);
+        let at = Place::Above(self.win.left + (self.left + slot.x + slot.w / 2.0) as i32, self.win.top + ((ABOVE - ICON * GROW) * self.s) as i32);
+        if self.preview.open(Box::new(view), PREVIEW, gpu, self.monitor, at, self.s).is_err() {
+            return self.close_preview();
+        }
+        (self.peeked, self.tip) = (windows, None);
+        self.look();
+        self.reveal_panel(false);
+        self.dirty = true;
+    }
+
+    fn close_preview(&mut self) {
+        for id in [TIMER_PEEK, TIMER_UNPEEK] {
+            let _ = unsafe { KillTimer(Some(self.input), id) };
+        }
+        (self.peek, self.leaving) = (None, false);
+        if self.preview.owner().is_some() {
+            self.preview.close();
+            self.look();
+        }
+    }
+
+    /// A window of the app shown may have come or gone.
+    fn check_preview(&mut self) {
+        if self.preview.owner().is_none() {
+            return;
+        }
+        let now = self.apps.iter().find(|a| Some(&a.id) == self.peek.as_ref()).map(|a| a.windows.clone()).unwrap_or_default();
+        if now.len() != self.peeked.len() || now.iter().any(|h| !self.peeked.contains(h)) {
+            self.open_preview();
+            // It got narrower: the mouse, still where a cross was, may be next to it now. Leave time to come back.
+            if self.preview.owner().is_some() {
+                self.leaving = true;
+                unsafe { SetTimer(Some(self.input), TIMER_UNPEEK, 1500, None) };
+            }
+        }
+    }
+
+    fn handle_preview(&mut self, e: &Event) {
+        match e.msg {
+            WM_TIMER => return self.reveal_panel(true),
+            WM_MOUSEMOVE if std::mem::take(&mut self.leaving) => drop(unsafe { KillTimer(Some(self.input), TIMER_UNPEEK) }),
+            WM_MOUSELEAVE => self.peek_at(None),
+            _ => {}
+        }
+        let action = self.preview.handle(e);
+        if self.preview.owner().is_none() {
+            self.close_preview();
+        }
+        if let Some(a) = action {
+            self.act(a);
         }
     }
 
@@ -560,6 +677,9 @@ impl Bar {
         // Any click on the bar closes the open panel; on the panel's own button that is all it does.
         let open = self.panel.owner();
         self.close_panel();
+        self.close_preview();
+        // Not again until the mouse has been elsewhere.
+        self.peek = self.hit().and_then(|k| if let Kind::App(i) = k { Some(self.apps.get(i)?.id.clone()) } else { None });
         match (self.hit(), button) {
             (Some(Kind::Tray(i)), _) => {
                 if let Some((icon, _)) = self.tray.get(i) {
@@ -585,6 +705,7 @@ impl Bar {
     }
 
     fn open_start(&mut self) {
+        self.close_preview();
         entries::refresh(self.input, self.start_px());
         self.open_at(self.middle(), true, Box::new(Start::new()), START);
     }
@@ -722,7 +843,7 @@ impl Bar {
         // On the strip the bar has a colour behind it, and only a tooltip reaches above.
         self.dirty |= near(self.win) && (self.strip.tone.is_none() || self.tip.is_some());
         let Some(gpu) = &self.gpu else { return };
-        for p in [&mut self.panel, &mut self.popup, &mut self.banner] {
+        for p in [&mut self.panel, &mut self.popup, &mut self.preview, &mut self.banner] {
             let behind = clip(p.rect(), self.monitor);
             p.backdrop(gpu, &self.panel_fonts, self.light, &behind, near(p.rect()));
         }
@@ -731,7 +852,7 @@ impl Bar {
     /// Tell the capture whether anybody looks at its picture, and the glass what the strip hides from it.
     fn attend(&self) {
         let Some(gpu) = &self.gpu else { return };
-        let open = self.panel.owner().is_some() || self.banner.owner().is_some();
+        let open = [&self.panel, &self.preview, &self.banner].iter().any(|p| p.owner().is_some());
         let ground = self.strip.rect.zip(self.strip.tone);
         gpu.slow(!self.still && ground.is_some() && !open && self.tip.is_none() && !self.flights.active() && gpu.covers(&self.seen));
         // A tooltip, or the desktop after the last large window, comes before its picture: until then the glass sees the
@@ -762,7 +883,7 @@ impl Bar {
     /// `waited`: show it whether or not its backdrop has arrived.
     fn reveal_panel(&mut self, waited: bool) {
         let Some(gpu) = &self.gpu else { return };
-        for p in [&mut self.panel, &mut self.popup, &mut self.banner] {
+        for p in [&mut self.panel, &mut self.popup, &mut self.preview, &mut self.banner] {
             let behind = clip(p.rect(), self.monitor);
             p.backdrop(gpu, &self.panel_fonts, self.light, &behind, true);
             if waited {
@@ -850,6 +971,7 @@ impl Bar {
                     let _ = unsafe { PostMessageW(Some(*h), WM_CLOSE, WPARAM(0), LPARAM(0)) };
                 }
             }
+            Action::CloseWindow(h) => drop(unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) }),
             Action::Raise(h) => self.bring(h),
             Action::ShowDesktop => {
                 for h in self.apps.iter().flat_map(|a| a.windows.clone()).collect::<Vec<_>>() {
@@ -928,6 +1050,9 @@ impl Bar {
         if e.hwnd == self.popup.hwnd {
             return self.handle_popup(&e);
         }
+        if e.hwnd == self.preview.hwnd {
+            return self.handle_preview(&e);
+        }
         if e.hwnd == self.panel.hwnd {
             return self.handle_panel(&e);
         }
@@ -992,6 +1117,11 @@ impl Bar {
                     self.open_app_menu(o);
                 }
             }
+            WM_TIMER if e.w.0 == TIMER_PEEK => {
+                let _ = unsafe { KillTimer(Some(self.input), TIMER_PEEK) };
+                self.open_preview();
+            }
+            WM_TIMER if e.w.0 == TIMER_UNPEEK => self.close_preview(),
             WM_TIMER if e.w.0 == TIMER_VERBS => self.open_app_menu(Options::default()),
             WM_TIMER if e.w.0 == TIMER_AHEAD => {
                 let _ = unsafe { KillTimer(Some(self.input), TIMER_AHEAD) };
@@ -1004,7 +1134,10 @@ impl Bar {
             WM_UPDATE => (self.dirty, self.panel.dirty) = (true, true),
             WM_LBUTTONDBLCLK => self.double = true,
             WM_MOUSEMOVE => self.mouse_move(&e),
-            WM_MOUSELEAVE => self.set_hover(false),
+            WM_MOUSELEAVE => {
+                self.set_hover(false);
+                self.peek_at(None);
+            }
             WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => self.click(e.msg),
             WM_HOTKEY if e.w.0 == winkey::HOTKEY as usize => {
                 let open = self.panel.owner();
@@ -1143,7 +1276,7 @@ impl Bar {
             }
         }
         let Some(gpu) = &self.gpu else { return };
-        let others = [&mut self.popup, &mut self.banner].into_iter().filter(|p| p.dirty && p.visible());
+        let others = [&mut self.popup, &mut self.preview, &mut self.banner].into_iter().filter(|p| p.dirty && p.visible());
         let done: Result<()> = others.map(|p| p.paint(gpu, &self.panel_fonts, self.light)).collect();
         if let Err(e) = done {
             self.lost(e);
@@ -1155,6 +1288,7 @@ impl Bar {
         eprintln!("render: {e}");
         self.panel.close();
         self.popup.close();
+        self.preview.close();
         self.banner.close();
         self.strip.hide();
         self.flights.clear().into_iter().for_each(raise);

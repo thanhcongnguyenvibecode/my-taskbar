@@ -11,6 +11,7 @@ pub enum Action {
     Launch(Ident),
     TogglePin(Ident),
     CloseWindows(Ident),
+    CloseWindow(HWND),
     Raise(HWND),
     /// Minimize everything, or bring it back.
     ShowDesktop,

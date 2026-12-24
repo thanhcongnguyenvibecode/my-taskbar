@@ -19,6 +19,7 @@ use windows::Win32::System::Threading::CreateEventW;
 use windows::core::*;
 
 use super::capture::{Bg, Capture, Shared};
+use crate::system::print::Print;
 
 /// Without the driver's own worker threads: they cost some 20 MB per device and one pass has nothing for them to do.
 const FLAGS: D3D11_CREATE_DEVICE_FLAG = D3D11_CREATE_DEVICE_FLAG(D3D11_CREATE_DEVICE_BGRA_SUPPORT.0 | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS.0);
@@ -363,8 +364,9 @@ impl Gpu {
         }
     }
 
-    /// The part `r` of the screen as it is now, `k` times smaller. Windows that hide from captures are not in it.
-    pub fn photo(&self, r: &RECT, k: i32) -> Result<Picture> {
+    /// The part `r` of the screen as it is now, or as `print` has it, `k` times smaller. Windows that hide from captures
+    /// are not in it.
+    pub fn photo(&self, r: &RECT, k: i32, print: Option<&Print>) -> Result<Picture> {
         let (rw, rh) = (r.right - r.left, r.bottom - r.top);
         let (w, h) = ((rw / k).max(1), (rh / k).max(1));
         let mut raw = None;
@@ -374,10 +376,20 @@ impl Gpu {
             let raw: ID3D11Texture2D = raw.unwrap();
             let surface: IDXGISurface1 = raw.cast()?;
             let dc = surface.GetDC(true)?;
-            let screen = GetDC(None);
             SetStretchBltMode(dc, HALFTONE);
-            let done = StretchBlt(dc, 0, 0, w, h, Some(screen), r.left, r.top, rw, rh, SRCCOPY).ok();
-            ReleaseDC(None, screen);
+            let done = if let Some(p) = print {
+                let from = CreateCompatibleDC(None);
+                let old = SelectObject(from, p.bitmap.into());
+                let done = StretchBlt(dc, 0, 0, w, h, Some(from), r.left - p.place.left, r.top - p.place.top, rw, rh, SRCCOPY).ok();
+                SelectObject(from, old);
+                let _ = DeleteDC(from);
+                done
+            } else {
+                let screen = GetDC(None);
+                let done = StretchBlt(dc, 0, 0, w, h, Some(screen), r.left, r.top, rw, rh, SRCCOPY).ok();
+                ReleaseDC(None, screen);
+                done
+            };
             surface.ReleaseDC(None)?;
             done?;
             self.picture(w as u32, h as u32, &raw)

@@ -13,14 +13,13 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 use super::apps::{class, exe_of, installed};
+use super::print::Print;
 use super::tray::Image;
 
 /// Posted to the bar when `current` changed.
@@ -250,29 +249,11 @@ fn sized(r: RECT) -> bool {
     r.right > r.left && r.bottom > r.top
 }
 
-/// What `h` shows, and where it is. Works while it is invisible: Windows goes on drawing it.
+/// What `h` shows, and where it is.
 fn picture_of(h: HWND) -> Option<(Image, RECT)> {
-    unsafe {
-        let mut r = RECT::default();
-        GetWindowRect(h, &mut r).ok()?;
-        let (w, d) = (r.right - r.left, r.bottom - r.top);
-        if w <= 0 || d <= 0 {
-            return None;
-        }
-        let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -d, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-        let mut bits = std::ptr::null_mut();
-        let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
-        let dc = CreateCompatibleDC(None);
-        let old = SelectObject(dc, bitmap.into());
-        const RENDER_FULL_CONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
-        let done = PrintWindow(h, dc, RENDER_FULL_CONTENT).as_bool();
-        let _ = GdiFlush();
-        let px = std::slice::from_raw_parts(bits as *const u8, (w * d * 4) as usize).to_vec();
-        SelectObject(dc, old);
-        let _ = DeleteDC(dc);
-        let _ = DeleteObject(bitmap.into());
-        done.then_some((Image { w: w as u32, h: d as u32, px }, r))
-    }
+    let print = Print::take(h)?;
+    let (w, h) = print.size();
+    Some((Image { w, h, px: print.pixels().to_vec() }, print.place))
 }
 
 /// The part `at` of the screen out of the picture of a window, opaque.

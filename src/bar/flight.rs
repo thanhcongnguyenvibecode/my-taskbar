@@ -4,13 +4,14 @@
 //! By the time Windows tells that a window is being minimized, its own animation runs already. So it has to be turned
 //! off just before: when the bar itself minimizes, or when the mouse goes down where a window has its minimize button
 //! (it minimizes when the button comes up). A picture of the window, taken off the screen, then lies over it until it
-//! is gone. Windows minimized any other way, such as with the keyboard, keep the animation of Windows.
+//! is gone. With something else over the window, such as a note that stays on top, the window is asked for its picture
+//! instead, and that flies below the other thing. Windows minimized any other way, such as with the keyboard, keep the animation of Windows.
 //!
 //! DWM thumbnails would need no picture, but they only draw rectangles, and enough of them for a curve run at 36 fps.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -22,6 +23,8 @@ use windows::core::*;
 
 use super::union;
 use crate::render::gpu::{Glass, Gpu, Picture, Surface};
+use crate::system::apps::cloaked;
+use crate::system::print::Print;
 use crate::window;
 
 /// The mouse went down on the minimize button of window `w`.
@@ -43,6 +46,8 @@ const SETTLE: f32 = 0.06;
 const GIVE_UP: f32 = 0.4;
 /// Minimized windows whose picture is kept for the way back, some 2 MB each. The others come back the way of Windows.
 const KEEP: usize = 5;
+/// How long a covered window may take to draw its picture: the bar stands still until then.
+const ANSWER: Duration = Duration::from_millis(150);
 
 #[derive(PartialEq, Clone, Copy)]
 enum Stage {
@@ -145,10 +150,33 @@ fn frame_of(h: HWND) -> Option<RECT> {
     (r.right > r.left && r.bottom > r.top).then_some(r)
 }
 
-/// Nothing lies over `h`, as far as its middle and corners tell: its picture can be taken off the screen.
-fn in_sight(h: HWND, r: &RECT) -> bool {
-    let (w, d) = (r.right - r.left, r.bottom - r.top);
-    [(2, 2), (1, 1), (3, 1), (1, 3), (3, 3)].iter().all(|(x, y)| unsafe { GetAncestor(WindowFromPoint(POINT { x: r.left + w * x / 4, y: r.top + d * y / 4 }), GA_ROOT) } == h)
+fn meet(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/// Every window above `h`, the nearest first.
+fn above(h: HWND) -> impl Iterator<Item = HWND> {
+    // The order may change on the way: never go round for ever.
+    std::iter::successors(Some(h), |h| unsafe { GetWindow(*h, GW_HWNDPREV) }.ok()).skip(1).take(5000)
+}
+
+/// Does `w` lie over the part `r` of `h`? Not what belongs to `h`, goes with it and may be in its picture; nor the
+/// windows of the bar, which no picture shows; nor what lets the mouse through, mostly large and empty.
+fn covers(w: HWND, h: HWND, r: &RECT) -> bool {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        IsWindowVisible(w).as_bool()
+            && pid != std::process::id()
+            && GetAncestor(w, GA_ROOTOWNER) != h
+            && GetWindowLongPtrW(w, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 == 0
+            && frame_of(w).is_some_and(|f| meet(&f, r))
+            && !cloaked(w)
+    }
+}
+
+fn topmost(h: HWND) -> bool {
+    unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
 
 fn pressed() -> bool {
@@ -187,8 +215,14 @@ impl Flights {
         self.now.push(Flight { hwnd: h, picture, open, ground, tone, t, stage, asked: None, back: None, gone: 0.0 });
         self.last = Instant::now();
         let a = self.area;
+        // Below whatever stays on top of the window too: that would vanish under the picture for a moment.
+        let front = above(h).find(|w| *w == self.bar || topmost(*w) && covers(*w, h, &a)).unwrap_or(self.bar);
         unsafe {
-            let _ = SetWindowPos(self.sky, Some(self.bar), a.left, a.top, a.right - a.left, a.bottom - a.top, SWP_NOACTIVATE);
+            // Behind the last topmost window it would become an ordinary one, and the window come up over it.
+            if !topmost(self.sky) {
+                let _ = SetWindowPos(self.sky, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+            }
+            let _ = SetWindowPos(self.sky, Some(front), a.left, a.top, a.right - a.left, a.bottom - a.top, SWP_NOACTIVATE);
         }
         if self.surface.is_none() {
             self.surface = gpu.surface(self.sky).ok();
@@ -212,11 +246,23 @@ impl Flights {
         if let Some(i) = self.now.iter().position(|f| f.hwnd == h) {
             self.end(gpu, i);
         }
-        if let Some(open) = frame_of(h).filter(|r| in_sight(h, r))
-            && let Ok(picture) = gpu.photo(&open, coarse(&open))
+        // Off right away: the button may come up while the picture is taken.
+        if let Some(open) = frame_of(h).filter(|_| native_animation(h, false))
+            && !self.photo(gpu, h, &open).is_some_and(|picture| self.start(gpu, h, picture, open, self.tone, false))
         {
-            self.start(gpu, h, picture, open, self.tone, false);
+            native_animation(h, true);
         }
+    }
+
+    fn photo(&self, gpu: &Gpu, h: HWND, open: &RECT) -> Option<Picture> {
+        let print = if above(h).any(|w| covers(w, h, open)) {
+            // One that Windows enlarges draws its picture in another size.
+            let same = unsafe { GetDpiForWindow(h) == GetDpiForWindow(self.bar) };
+            Some(same.then(|| Print::take_within(h, ANSWER)).flatten()?)
+        } else {
+            None
+        };
+        gpu.photo(open, coarse(open), print.as_ref()).ok()
     }
 
     /// Fly the minimized window `h` out of its icon. `false`: it cannot, restore it right away.

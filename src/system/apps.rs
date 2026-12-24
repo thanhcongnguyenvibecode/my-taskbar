@@ -73,9 +73,7 @@ pub fn is_app_window(h: HWND) -> bool {
         if !ex.contains(WS_EX_APPWINDOW) && (ex.contains(WS_EX_NOACTIVATE) || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid())) {
             return false;
         }
-        let mut cloaked = 0u32;
-        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
-        cloaked == 0 && !matches!(class(h).as_str(), "Progman" | "WorkerW")
+        !cloaked(h) && !matches!(class(h).as_str(), "Progman" | "WorkerW")
     }
 }
 
@@ -115,6 +113,30 @@ fn spans_cover(spans: &mut [(i32, i32)], left: i32, right: i32) -> bool {
     spans.sort();
     let reached = spans.iter().fold(left, |x, s| if s.0 <= x + 4 { x.max(s.1) } else { x });
     reached + 4 >= right
+}
+
+/// Width by height of `h`, also while it is minimized.
+pub fn shape(h: HWND) -> f32 {
+    let mut r = RECT::default();
+    unsafe {
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if IsIconic(h).as_bool() && GetWindowPlacement(h, &mut p).is_ok() {
+            r = p.rcNormalPosition;
+            if p.flags.contains(WPF_RESTORETOMAXIMIZED) {
+                let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut _ as _), Default::default());
+            }
+        } else {
+            let _ = GetWindowRect(h, &mut r);
+        }
+    }
+    (r.right - r.left).max(1) as f32 / (r.bottom - r.top).max(1) as f32
+}
+
+/// Hidden by Windows although it counts as visible, such as on another desktop?
+pub fn cloaked(h: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let _ = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4) };
+    cloaked != 0
 }
 
 pub fn class(h: HWND) -> String {

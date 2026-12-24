@@ -207,6 +207,14 @@ impl Ui<'_> {
         }
     }
 
+    /// Nothing at all in `r`, not even glass: what the compositor has below shows there.
+    pub fn hole(&self, r: D2D_RECT_F, radius: f32) {
+        unsafe { self.c.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY) };
+        self.color([0.0; 3], 0.0);
+        self.fill(r, radius);
+        unsafe { self.c.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER) };
+    }
+
     /// Small text centred below something, on as many lines as fit.
     pub fn label(&self, t: &str, r: D2D_RECT_F) {
         self.write(t, Font::Small, Align::Center, true, r);
