@@ -11,7 +11,7 @@ Taskbar liquid glass kiểu macOS cho Windows, viết bằng Rust, thay thế ta
 - Kiến trúc rõ ràng, dễ mở rộng; ít mã, ít thư viện (chỉ các crate `windows*`, thêm `winresource` lúc build).
 - Không để người dùng rơi vào cảnh không có taskbar nào.
 
-## Trạng thái (24/12/2026, bản 1.3.3)
+## Trạng thái (24/12/2026, bản 1.3.4)
 
 Đã xong: thanh, khay hệ thống, lịch, trung tâm điều khiển, menu, thông báo kính, kéo thả tệp, dải lấp dưới cửa sổ lớn, bảng Start, cài đặt / gỡ,
 cập nhật OTA. Bộ cài: `dist\MyTaskbar-Setup.exe`.
