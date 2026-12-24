@@ -1,4 +1,4 @@
-//! Pictures of windows as they draw themselves: whatever lies over them is not in it.
+//! Pictures of windows as they draw themselves, without whatever lies over them, and of the screen.
 
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -31,13 +31,7 @@ impl Print {
         unsafe {
             let (mut place, mut after) = (RECT::default(), RECT::default());
             GetWindowRect(h, &mut place).ok()?;
-            let (w, d) = (place.right - place.left, place.bottom - place.top);
-            if w <= 0 || d <= 0 {
-                return None;
-            }
-            let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -d, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-            let mut bits = std::ptr::null_mut();
-            let print = Print { bitmap: CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?, bits: bits as _, place };
+            let print = Print::blank(place)?;
             let dc = CreateCompatibleDC(None);
             let old = SelectObject(dc, print.bitmap.into());
             let done = PrintWindow(h, dc, RENDER_FULL_CONTENT).as_bool();
@@ -59,6 +53,32 @@ impl Print {
         // One that comes too late is dropped with the channel.
         std::thread::spawn(move || send.send(Print::take(HWND(h as _))));
         receive.recv_timeout(limit).ok().flatten()
+    }
+
+    /// The part `place` of the screen. Windows that hide from captures are not in it.
+    pub fn screen(place: RECT) -> Option<Print> {
+        unsafe {
+            let print = Print::blank(place)?;
+            let (dc, from) = (CreateCompatibleDC(None), GetDC(None));
+            let old = SelectObject(dc, print.bitmap.into());
+            let done = BitBlt(dc, 0, 0, place.right - place.left, place.bottom - place.top, Some(from), place.left, place.top, SRCCOPY).is_ok();
+            let _ = GdiFlush();
+            SelectObject(dc, old);
+            ReleaseDC(None, from);
+            let _ = DeleteDC(dc);
+            done.then_some(print)
+        }
+    }
+
+    fn blank(place: RECT) -> Option<Print> {
+        let (w, d) = (place.right - place.left, place.bottom - place.top);
+        if w <= 0 || d <= 0 {
+            return None;
+        }
+        let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -d, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        let bitmap = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
+        Some(Print { bitmap, bits: bits as _, place })
     }
 
     pub fn size(&self) -> (u32, u32) {

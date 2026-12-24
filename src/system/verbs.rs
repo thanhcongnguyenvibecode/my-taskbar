@@ -50,6 +50,29 @@ pub fn ask(bar: HWND, launch: String) {
     });
 }
 
+/// Only the files that an app on the bar has opened lately. The answer has `name` as its `launch`. `ids`: what the shell may
+/// know the app by, the likeliest first.
+pub fn ask_recent(bar: HWND, name: String, ids: Vec<String>) {
+    let bar = bar.0 as isize;
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let recent = ids.iter().filter_map(|id| files_of(id)).find(|f| !f.is_empty()).unwrap_or_default();
+        *ANSWER.lock().unwrap() = Some(Options { launch: name, recent, ..Default::default() });
+        let _ = PostMessageW(Some(HWND(bar as _)), WM_VERBS, WPARAM(0), LPARAM(0));
+        CoUninitialize();
+    });
+}
+
+/// What the shell calls a program that has not named itself: its path, with the folder all PCs have written as an id.
+pub fn ids_of_exe(exe: &str) -> Vec<String> {
+    let exe = exe.to_lowercase();
+    let known = [("ProgramW6432", "{6D809377-6AF0-444B-8957-A3773F02200E}"), ("ProgramFiles(x86)", "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}"), ("SystemRoot", "{F38BF404-1D43-42F2-9305-67DE0B28FC23}")];
+    let system = std::env::var("SystemRoot").map(|r| (format!(r"{r}\System32"), "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}")).ok();
+    let known = system.into_iter().chain(known.into_iter().filter_map(|(var, id)| Some((std::env::var(var).ok()?, id))));
+    let within = known.filter_map(|(folder, id)| exe.strip_prefix(&format!(r"{}\", folder.to_lowercase())).map(|rest| format!(r"{id}\{rest}")));
+    within.chain([exe.clone()]).filter(|id| !id.is_empty()).collect()
+}
+
 /// Do `verb` with the app `launch`.
 pub fn run(launch: String, verb: String) {
     std::thread::spawn(move || unsafe {
@@ -129,7 +152,10 @@ fn target(launch: &str) -> Option<String> {
 
 /// The files an app has opened lately, as in its jump list.
 fn recent(launch: &str) -> Option<Vec<(String, String)>> {
-    let id = launch.strip_prefix(APPS_FOLDER)?;
+    files_of(launch.strip_prefix(APPS_FOLDER)?)
+}
+
+fn files_of(id: &str) -> Option<Vec<(String, String)>> {
     unsafe {
         let lists: IApplicationDocumentLists = CoCreateInstance(&ApplicationDocumentLists, None, CLSCTX_INPROC_SERVER).ok()?;
         lists.SetAppID(&HSTRING::from(id)).ok()?;
@@ -170,6 +196,14 @@ mod tests {
         assert_eq!(label("runas", "Run as administrator").unwrap().1, "Chạy với quyền quản trị");
         assert_eq!(label("something", "Something new").unwrap().1, "Something new");
         assert!(label("taskbarpin", "Pin to taskbar").is_none());
+    }
+
+    #[test]
+    fn programs_have_the_ids_of_the_shell() {
+        let root = std::env::var("SystemRoot").unwrap();
+        assert_eq!(ids_of_exe(&format!(r"{root}\System32\mspaint.exe"))[0], r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\mspaint.exe");
+        assert_eq!(ids_of_exe(r"X:\tools\a.exe"), [r"x:\tools\a.exe"]);
+        assert!(ids_of_exe("").is_empty());
     }
 
     /// Of the real shell: every Windows has Explorer.

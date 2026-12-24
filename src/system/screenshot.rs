@@ -1,7 +1,7 @@
 //! The bar in screenshots. Our windows are left out of every picture of the screen, or the glass would see itself. When
 //! a screenshot is about to be taken they join in for a moment, while the glass keeps the picture it has.
 
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 use windows::Win32::Foundation::*;
@@ -18,15 +18,21 @@ pub const STAY: u32 = 2500;
 /// Programs that take pictures without a key we would know: seen for as long as they are in front.
 const TOOLS: [&str; 7] = ["snippingtool.exe", "screenclippinghost.exe", "sharex.exe", "lightshot.exe", "greenshot.exe", "picpick.exe", "snagit"];
 
-/// The bar, then all our windows.
-static WINDOWS: OnceLock<(isize, Vec<isize>)> = OnceLock::new();
+/// The bar on the main screen, then all our windows.
+static WINDOWS: Mutex<(isize, Vec<isize>)> = Mutex::new((0, vec![]));
 static SEEN: AtomicBool = AtomicBool::new(false);
 
 /// Leave `windows` out of pictures. Fails before Windows 10 2004.
 pub fn exclude(bar: HWND, windows: &[HWND]) -> bool {
     let done = windows.iter().all(|h| unsafe { SetWindowDisplayAffinity(*h, WDA_EXCLUDEFROMCAPTURE) }.is_ok());
     if done {
-        let _ = WINDOWS.set((bar.0 as isize, windows.iter().map(|h| h.0 as isize).collect()));
+        let mut all = WINDOWS.lock().unwrap();
+        if all.0 == 0 {
+            all.0 = bar.0 as isize;
+        }
+        // Those of a screen that is gone.
+        all.1.retain(|h| unsafe { IsWindow(Some(HWND(*h as _))) }.as_bool());
+        all.1.extend(windows.iter().map(|h| h.0 as isize));
     }
     done
 }
@@ -37,8 +43,9 @@ pub fn seen() -> bool {
 }
 
 fn set(affinity: WINDOW_DISPLAY_AFFINITY) {
-    for h in WINDOWS.get().iter().flat_map(|w| &w.1) {
-        let _ = unsafe { SetWindowDisplayAffinity(HWND(*h as _), affinity) };
+    let all = WINDOWS.lock().unwrap().1.clone();
+    for h in all {
+        let _ = unsafe { SetWindowDisplayAffinity(HWND(h as _), affinity) };
     }
     // The next picture the desktop is put together for has the change.
     for _ in 0..2 {
@@ -48,11 +55,14 @@ fn set(affinity: WINDOW_DISPLAY_AFFINITY) {
 
 /// Be in pictures from the moment this returns.
 pub fn show() {
-    let Some((bar, _)) = WINDOWS.get() else { return };
+    let bar = WINDOWS.lock().unwrap().0;
+    if bar == 0 {
+        return;
+    }
     if !SEEN.swap(true, SeqCst) {
         set(WDA_NONE);
     }
-    let _ = unsafe { PostMessageW(Some(HWND(*bar as _)), WM_SHOT, WPARAM(0), LPARAM(0)) };
+    let _ = unsafe { PostMessageW(Some(HWND(bar as _)), WM_SHOT, WPARAM(0), LPARAM(0)) };
 }
 
 /// Leave pictures again, unless a tool is still at it.

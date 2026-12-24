@@ -3,6 +3,8 @@
 //! One `Gpu` serves every window; each window draws into its own `Surface`.
 
 use std::cell::{Cell, RefCell};
+use std::ops::Deref;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
 
@@ -35,7 +37,9 @@ pub struct Glass {
     pub cur: [f32; 4],
 }
 
-pub struct Gpu {
+/// What draws. Bars on screens of the same adapter share one: each costs some 20 MB.
+pub struct Device {
+    adapter: LUID,
     pub d2d: ID2D1DeviceContext,
     pub brush: ID2D1SolidColorBrush,
     dev: ID3D11Device,
@@ -49,6 +53,15 @@ pub struct Gpu {
     sampler: ID3D11SamplerState,
     fine: ID3D11SamplerState,
     blend: ID3D11BlendState,
+}
+
+thread_local! {
+    static DEVICES: RefCell<Vec<Weak<Device>>> = const { RefCell::new(vec![]) };
+}
+
+/// One screen: what draws there, and the picture of it.
+pub struct Gpu {
+    device: Rc<Device>,
     shared: Arc<Shared>,
     backdrop: RefCell<Option<Backdrop>>,
     /// Screen y from which the picture is one colour, see `extend`.
@@ -134,16 +147,35 @@ pub fn bitmap(c: &ID2D1DeviceContext, w: u32, h: u32, px: &[u8]) -> Result<ID2D1
     unsafe { c.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as _), w * 4, &props) }
 }
 
-impl Gpu {
-    /// `still`: capture one frame, then stop (the windows stay visible in screenshots).
-    pub fn new(notify: HWND, monitor: HMONITOR, still: bool) -> Result<Gpu> {
+impl Deref for Gpu {
+    type Target = Device;
+
+    fn deref(&self) -> &Device {
+        &self.device
+    }
+}
+
+impl Device {
+    /// The one for `adapter`, made if there is none in good order.
+    fn of(adapter: &IDXGIAdapter1) -> Result<Rc<Device>> {
+        let id = unsafe { adapter.GetDesc1()? }.AdapterLuid;
+        let have = DEVICES.with_borrow(|all| all.iter().filter_map(Weak::upgrade).find(|d| d.adapter == id && unsafe { d.dev.GetDeviceRemovedReason() }.is_ok()));
+        if let Some(d) = have {
+            return Ok(d);
+        }
+        let new = Rc::new(Device::new(adapter, id)?);
+        DEVICES.with_borrow_mut(|all| {
+            all.retain(|d| d.strong_count() > 0);
+            all.push(Rc::downgrade(&new));
+        });
+        Ok(new)
+    }
+
+    fn new(adapter: &IDXGIAdapter1, id: LUID) -> Result<Device> {
         unsafe {
-            let (adapter, output) = output_of(monitor)?;
             let (mut dev, mut ctx) = (None, None);
-            D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), FLAGS, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))?;
+            D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), FLAGS, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))?;
             let (dev, ctx) = (dev.unwrap(), ctx.unwrap());
-            let (mut cap_dev, mut cap_ctx) = (None, None);
-            D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), FLAGS, None, D3D11_SDK_VERSION, Some(&mut cap_dev), None, Some(&mut cap_ctx))?;
 
             let dxgi: IDXGIDevice1 = dev.cast()?;
             dxgi.SetMaximumFrameLatency(1)?;
@@ -189,11 +221,25 @@ impl Gpu {
             d2d.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = d2d.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
 
+            Ok(Device { adapter: id, d2d, brush, dev, ctx, factory, dcomp, vs: vs.unwrap(), ps: ps.unwrap(), genie: genie.unwrap(), cb: cb.unwrap(), sampler: sampler.unwrap(), fine: fine.unwrap(), blend: blend.unwrap() })
+        }
+    }
+}
+
+impl Gpu {
+    /// `still`: capture one frame, then stop (the windows stay visible in screenshots).
+    pub fn new(notify: HWND, monitor: HMONITOR, still: bool) -> Result<Gpu> {
+        unsafe {
+            let (adapter, output) = output_of(monitor)?;
+            let device = Device::of(&adapter)?;
+            let (mut cap_dev, mut cap_ctx) = (None, None);
+            D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), FLAGS, None, D3D11_SDK_VERSION, Some(&mut cap_dev), None, Some(&mut cap_ctx))?;
+
             let shared = Arc::new(Shared::default());
             let cap = Capture { dev: cap_dev.unwrap(), ctx: cap_ctx.unwrap(), output, shared: shared.clone(), notify: notify.0 as isize, still, ready: CreateEventW(None, false, false, None)?.0 as isize };
             std::thread::spawn(move || cap.run());
 
-            Ok(Gpu { d2d, brush, dev, ctx, factory, dcomp, vs: vs.unwrap(), ps: ps.unwrap(), genie: genie.unwrap(), cb: cb.unwrap(), sampler: sampler.unwrap(), fine: fine.unwrap(), blend: blend.unwrap(), shared, backdrop: RefCell::new(None), fold: Cell::new(None), stale: Cell::new(None) })
+            Ok(Gpu { device, shared, backdrop: RefCell::new(None), fold: Cell::new(None), stale: Cell::new(None) })
         }
     }
 

@@ -14,7 +14,11 @@ else{
  Patch 'src\bar\mod.rs' 'let mut s = dx as f32 / 96.0;' 'let mut s = std::env::var("SIM_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(dx as f32 / 96.0);'
  Patch 'src\bar\mod.rs' 'self.monitor = info.rcMonitor;' 'self.monitor = info.rcMonitor; if std::env::var_os("SIM_LOW").is_some() { self.monitor.top = self.monitor.bottom - 768; }'
  # Minimize or restore the window in wParam as a click on its icon would, without having to find that icon.
- Patch 'src\bar\mod.rs' 'WM_TOASTS => self.show_toasts(),' 'WM_TOASTS => self.show_toasts(), m if m == WM_APP + 99 => { let h = HWND(e.w.0 as _); if unsafe { IsIconic(h) }.as_bool() { self.bring(h) } else { self.fly_down(h); let _ = unsafe { ShowWindowAsync(h, SW_MINIMIZE) }; } }'
+ Patch 'src\bar\mod.rs' 'WM_TOASTS => self.show_toasts(),' 'WM_TOASTS => self.show_toasts(), m if m == WM_APP + 99 => { let h = HWND(e.w.0 as _); self.out.push(if unsafe { IsIconic(h) }.as_bool() { Cross::Bring(h) } else { Cross::Minimize(h) }) }'
+ # SIM_TWO=1: the right half of the screen plays the main one, the left half another. Only one can be duplicated: that
+ # one's glass has no picture.
+ Patch 'src\bar\mod.rs' 'self.monitor = info.rcMonitor;' 'self.monitor = info.rcMonitor; if std::env::var_os("SIM_TWO").is_some() { let mid = (self.monitor.left + self.monitor.right) / 2; if self.main { self.monitor.left = mid } else { self.monitor.right = mid } }'
+ Patch 'src\bar\all.rs' 'let want = taskbar::others();' 'let mut want = taskbar::others(); if std::env::var_os("SIM_TWO").is_some() { want.push((HWND::default(), self.all[0].mon)); }'
  foreach($f in 'pub fn power() -> Option<(u32, bool)> {','pub fn brightness() -> Option<f32> {'){Patch 'src\system\controls.rs' $f ($f+' if std::env::var_os("SIM_PC").is_some() { return None; }')}
 }
 Push-Location $copy

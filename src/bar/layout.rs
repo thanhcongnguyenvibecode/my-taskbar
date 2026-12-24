@@ -52,13 +52,13 @@ pub struct Slot {
     pub w: f32,
 }
 
-/// The bar at rest, and its width.
-pub fn slots(apps: usize, chevron: bool, tray: usize, s: f32) -> (Vec<Slot>, f32) {
+/// The bar at rest, and its width. `status`: with the button of the control centre.
+pub fn slots(apps: usize, chevron: bool, tray: usize, status: bool, s: f32) -> (Vec<Slot>, f32) {
     let mut x = PAD * s;
     let mut out = vec![];
     let icons = std::iter::once(Kind::Start).chain((0..apps).map(Kind::App)).map(|k| (k, CELL));
     let tray = chevron.then_some((Kind::Chevron, CHEVRON)).into_iter().chain((0..tray).map(|i| (Kind::Tray(i), TRAY_CELL)));
-    for (kind, w) in icons.chain([(Kind::Sep, SEP)]).chain(tray).chain([(Kind::Status, STATUS), (Kind::Clock, CLOCK)]) {
+    for (kind, w) in icons.chain([(Kind::Sep, SEP)]).chain(tray).chain(status.then_some((Kind::Status, STATUS))).chain([(Kind::Clock, CLOCK)]) {
         out.push(Slot { kind, x, w: w * s });
         x += w * s;
     }
@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn magnify_keeps_the_point_under_the_cursor() {
-        let (base, width) = slots(6, true, 3, 1.5);
+        let (base, width) = slots(6, true, 3, true, 1.5);
         for cursor in [0.0, 40.0, 171.3, 300.0, width] {
             let (out, l, r) = magnify(&base, width, cursor, 1.0, 1.5);
             assert!(l <= 0.0 && r >= width);
@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn small_buttons_stay_put_while_icons_shrink_back() {
-        let (base, width) = slots(6, true, 2, 1.0);
+        let (base, width) = slots(6, true, 2, true, 1.0);
         let chevron = base.iter().find(|b| b.kind == Kind::Chevron).unwrap();
         for amount in [1.0, 0.5, 0.0] {
             let (out, ..) = magnify(&base, width, chevron.x + 10.0, amount, 1.0);
@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn at_rest_nothing_moves() {
-        let (base, width) = slots(3, false, 0, 1.0);
+        let (base, width) = slots(3, false, 0, false, 1.0);
         let (out, l, r) = magnify(&base, width, 50.0, 0.0, 1.0);
         assert_eq!((l, r), (0.0, width));
         assert!(base.iter().zip(&out).all(|(a, b)| a.x == b.x && a.w == b.w));

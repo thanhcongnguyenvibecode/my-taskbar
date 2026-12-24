@@ -96,6 +96,7 @@ impl Capture {
         let mut done = false; // the one picture of `still` is taken: from then on only the edge matters
         let mut slow = false;
         let mut moved = Instant::now(); // when the picture last changed
+        let at = unsafe { self.output.GetDesc() }.map(|d| d.DesktopCoordinates).unwrap_or_default();
         loop {
             {
                 let mut w = self.shared.wanted.lock().unwrap();
@@ -114,7 +115,9 @@ impl Capture {
             let Some(d) = &dup else {
                 held = false;
                 fresh = false;
-                dup = unsafe { self.output.DuplicateOutput(&self.dev) }.ok();
+                // On a screen that stands upright the picture comes lying down: there the glass does without.
+                let upright = |d: &IDXGIOutputDuplication| unsafe { d.GetDesc() }.Rotation.0 <= DXGI_MODE_ROTATION_IDENTITY.0;
+                dup = unsafe { self.output.DuplicateOutput(&self.dev) }.ok().filter(upright);
                 if dup.is_none() {
                     // Secure desktop, mode change or no duplication here: the glass keeps its last image.
                     std::thread::sleep(Duration::from_secs(1));
@@ -151,9 +154,11 @@ impl Capture {
                 (rect, edge, fresh) = (w.rect, w.edge, fresh && w.rect == rect && w.edge == edge && (w.slow || !slow));
                 slow = w.slow;
             }
-            let line = edge.map_or(RECT::default(), |y| RECT { left: 0, top: y - ABOVE_EDGE, right: i32::MAX, bottom: y - ABOVE_EDGE + 1 });
+            let o = at;
+            let line = edge.map_or(RECT::default(), |y| RECT { left: 0, top: y - o.top - ABOVE_EDGE, right: i32::MAX, bottom: y - o.top - ABOVE_EDGE + 1 });
             let blind = done || slow;
-            let areas = [if blind { line } else { rect }, line];
+            let here = RECT { left: rect.left - o.left, top: rect.top - o.top, right: rect.right - o.left, bottom: rect.bottom - o.top };
+            let areas = [if blind { line } else { here }, line];
             // The first frame of a duplication can be an empty one, with no present time.
             if info.LastPresentTime != 0 && !screenshot::seen() && (!fresh || touches(d, &info, &mut meta, &areas)) {
                 let Some(frame) = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok()) else { continue };
@@ -337,7 +342,7 @@ fn difference(a: &[u8], b: &[u8], rect: &RECT) -> Option<RECT> {
     out
 }
 
-/// Did this frame change anything inside `areas`? (Rects are relative to the output; ours starts at 0,0.)
+/// Did this frame change anything inside `areas`? (All of them relative to the output.)
 fn touches(d: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO, buf: &mut Vec<RECT>, areas: &[RECT]) -> bool {
     let hit = |r: &RECT| areas.iter().any(|a| r.left < a.right && r.right > a.left && r.top < a.bottom && r.bottom > a.top);
     let bytes = info.TotalMetadataBufferSize;

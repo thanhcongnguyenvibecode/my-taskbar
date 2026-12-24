@@ -2,33 +2,96 @@
 //! move. A second copy of this exe (`--guard`) shows it again whenever the bar ends, however it ends.
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
 
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
+use super::apps::class;
 use super::tray::explorer_tray;
+
+/// Posted to the bar when Explorer shows a taskbar on another screen that no bar stands in for.
+pub const WM_SCREENS: u32 = WM_APP + 13;
+/// Class of the taskbars on all screens but the main one.
+const SECOND: &str = "Shell_SecondaryTrayWnd";
 
 static TRAY: AtomicIsize = AtomicIsize::new(0);
 static HIDE: AtomicBool = AtomicBool::new(false);
+static BAR: AtomicIsize = AtomicIsize::new(0);
+/// The taskbars of other screens that have a bar of ours.
+static OTHERS: Mutex<Vec<isize>> = Mutex::new(vec![]);
 
 pub fn hidden() -> bool {
     HIDE.load(SeqCst)
 }
 
+fn show(h: HWND, on: bool) {
+    let _ = unsafe { ShowWindow(h, if on { SW_SHOWNA } else { SW_HIDE }) };
+}
+
 pub fn set_hidden(hide: bool) {
     HIDE.store(hide, SeqCst);
-    let _ = unsafe { ShowWindow(explorer_tray(), if hide { SW_HIDE } else { SW_SHOWNA }) };
+    show(explorer_tray(), !hide);
+    let others = OTHERS.lock().unwrap().clone();
+    others.into_iter().for_each(|h| show(HWND(h as _), !hide));
+}
+
+/// Windows' taskbars on the other screens. There are none if the user has turned that off in Settings.
+pub fn others() -> Vec<(HWND, HMONITOR)> {
+    let (mut out, mut after) = (vec![], None);
+    let mut shell = 0;
+    unsafe {
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell));
+        while let Ok(h) = FindWindowExW(None, after, &HSTRING::from(SECOND), None) {
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == shell && shell != 0 {
+                out.push((h, MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)));
+            }
+            after = Some(h);
+        }
+    }
+    out
+}
+
+/// The taskbar of Windows on the screen `mon`.
+pub fn on(mon: HMONITOR) -> HWND {
+    others().into_iter().find(|o| o.1 == mon).map_or_else(explorer_tray, |o| o.0)
+}
+
+/// These taskbars of `others` have a bar of ours now, and no others.
+pub fn stand_in(new: Vec<HWND>) {
+    let new: Vec<isize> = new.iter().map(|h| h.0 as isize).collect();
+    let old = std::mem::replace(&mut *OTHERS.lock().unwrap(), new.clone());
+    if hidden() {
+        old.iter().filter(|h| !new.contains(h)).for_each(|h| show(HWND(*h as _), true));
+        new.iter().for_each(|h| show(HWND(*h as _), false));
+    }
 }
 
 /// Explorer shows its taskbar again when Start opens: hide it right back.
 extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
-    if object == 0 && h.0 as isize == TRAY.load(SeqCst) && hidden() {
-        let _ = unsafe { ShowWindowAsync(h, SW_HIDE) };
+    if object != 0 {
+        return;
     }
+    let ours = h.0 as isize == TRAY.load(SeqCst) || OTHERS.lock().unwrap().contains(&(h.0 as isize));
+    unsafe {
+        if ours && hidden() {
+            let _ = ShowWindowAsync(h, SW_HIDE);
+        } else if !ours && class(h) == SECOND {
+            let _ = PostMessageW(Some(HWND(BAR.load(SeqCst) as _)), WM_SCREENS, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// `bar` is to hear of `WM_SCREENS`.
+pub fn tell(bar: HWND) {
+    BAR.store(bar.0 as isize, SeqCst);
 }
 
 /// Follow Explorer's current taskbar window (it changes when Explorer restarts).
@@ -37,8 +100,8 @@ pub fn watch() {
         let t = explorer_tray();
         TRAY.store(t.0 as isize, SeqCst);
         let mut pid = 0;
-        let tid = GetWindowThreadProcessId(t, Some(&mut pid));
-        SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), pid, tid, WINEVENT_OUTOFCONTEXT);
+        GetWindowThreadProcessId(t, Some(&mut pid));
+        SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), pid, 0, WINEVENT_OUTOFCONTEXT);
     }
 }
 
@@ -79,7 +142,8 @@ pub fn guard(pid: u32) {
         if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
             WaitForSingleObject(p, INFINITE);
         }
-        let _ = ShowWindow(explorer_tray(), SW_SHOWNA);
+        show(explorer_tray(), true);
+        others().into_iter().for_each(|o| show(o.0, true));
         super::toasts::reveal_all();
     }
 }

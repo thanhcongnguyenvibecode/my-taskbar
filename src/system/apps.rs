@@ -2,15 +2,16 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1DeviceContext};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{DeleteObject, HPALETTE};
+use windows::Win32::Graphics::Gdi::{DeleteObject, HMONITOR, HPALETTE, MONITOR_DEFAULTTONULL, MonitorFromWindow};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::*;
@@ -113,6 +114,27 @@ fn spans_cover(spans: &mut [(i32, i32)], left: i32, right: i32) -> bool {
     spans.sort();
     let reached = spans.iter().fold(left, |x, s| if s.0 <= x + 4 { x.max(s.1) } else { x });
     reached + 4 >= right
+}
+
+/// The front-most app window on the screen `mon`.
+pub fn front_on(mon: HMONITOR) -> Option<HWND> {
+    let on = |h: &HWND| is_app_window(*h) && unsafe { !IsIconic(*h).as_bool() && MonitorFromWindow(*h, MONITOR_DEFAULTTONULL) == mon };
+    let first = unsafe { GetTopWindow(None) }.ok();
+    std::iter::successors(first, |h| unsafe { GetWindow(*h, GW_HWNDNEXT) }.ok()).take(5000).find(on)
+}
+
+/// Does Windows+Down minimize `h`, on the screen `m`? A maximized window only gets smaller, and one snapped to a side or
+/// the top another place.
+pub fn drops(h: HWND, m: &RECT) -> bool {
+    // In no header, as its documentation says.
+    static ARRANGED: LazyLock<Option<unsafe extern "system" fn(HWND) -> BOOL>> =
+        LazyLock::new(|| unsafe { GetProcAddress(GetModuleHandleW(w!("user32.dll")).ok()?, s!("IsWindowArranged")).map(|f| std::mem::transmute(f)) });
+    let mut r = RECT::default();
+    unsafe {
+        let small = WINDOW_STYLE(GetWindowLongPtrW(h, GWL_STYLE) as u32).contains(WS_MINIMIZEBOX) && !IsZoomed(h).as_bool() && !IsIconic(h).as_bool();
+        let snapped = ARRANGED.is_some_and(|f| f(h).as_bool());
+        small && GetWindowRect(h, &mut r).is_ok() && (!snapped || r.top > (m.top + m.bottom) / 2 - 20)
+    }
 }
 
 /// Width by height of `h`, also while it is minimized.
@@ -305,11 +327,11 @@ pub fn refresh(apps: &mut Vec<App>, idents: &mut Idents) {
 }
 
 type Loaded = (Ident, i32, Option<Image>);
-static LOADED: Mutex<Vec<Loaded>> = Mutex::new(vec![]);
+static LOADED: Mutex<Vec<(isize, Loaded)>> = Mutex::new(vec![]);
 
-/// Icons read since the last call.
-pub fn loaded() -> Vec<Loaded> {
-    std::mem::take(&mut LOADED.lock().unwrap())
+/// Icons read for `bar` since the last call.
+pub fn loaded(bar: HWND) -> Vec<Loaded> {
+    LOADED.lock().unwrap().extract_if(.., |l| l.0 == bar.0 as isize).map(|l| l.1).collect()
 }
 
 /// Read the shell icons of the `apps` that have none yet, at `px`, and tell `bar` about each. One can take 80 ms, so not
@@ -331,7 +353,7 @@ pub fn load_icons(bar: HWND, apps: &mut [App], px: i32) {
         for (id, sources) in all {
             let read = |wic| sources.iter().filter(|s| !s.is_empty()).find_map(|s| pixels(&shell_picture(wic, s, px, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)?));
             let image = wic.as_ref().ok().and_then(read);
-            LOADED.lock().unwrap().push((id, px, image));
+            LOADED.lock().unwrap().push((bar, (id, px, image)));
             let _ = PostMessageW(Some(HWND(bar as _)), WM_ICONS, WPARAM(0), LPARAM(0));
         }
         drop(wic);

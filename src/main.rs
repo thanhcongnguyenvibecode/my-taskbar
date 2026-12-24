@@ -53,7 +53,7 @@ fn run(still: bool, keep: bool) -> Result<()> {
         // COM for this thread, with drag and drop.
         OleInitialize(None)?;
         window::register()?;
-        let mut bar = bar::Bar::new(still)?;
+        let mut bar = bar::Bars::new(still)?;
         // The guard starts before anything is hidden; without it nothing is.
         let guarded = taskbar::spawn_guard().is_ok();
         taskbar::watch();

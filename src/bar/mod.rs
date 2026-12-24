@@ -4,6 +4,7 @@
 //! pill that takes the mouse, so the shadow and tooltip area never block the apps behind.
 
 pub mod action;
+mod all;
 mod flight;
 pub mod layout;
 mod paint;
@@ -47,13 +48,14 @@ use crate::system::drop::{self, WM_DRAG};
 use crate::system::screenshot::{self, WM_SHOT};
 use crate::system::start::{self as entries, WM_ENTRIES};
 use crate::system::toasts::{self, WM_TOASTS};
-use crate::system::tray::{self, WM_TRAY, explorer_tray};
+use crate::system::tray::{self, WM_TRAY};
 use crate::system::verbs::{self, Options, WM_VERBS};
 use crate::system::{autostart, open, open_with, press, taskbar, warn, winkey};
 use crate::update::WM_UPDATE;
 use crate::window::{self, Event};
 use action::Action;
-use flight::{Flights, WM_PRESSED};
+pub use all::Bars;
+use flight::Flights;
 use layout::*;
 use strip::Strip;
 
@@ -83,7 +85,30 @@ const START: u32 = 5;
 const POPUP: u32 = 6;
 const PREVIEW: u32 = 7;
 
+/// What a bar wants done that may concern the one on another screen.
+enum Cross {
+    Minimize(HWND),
+    /// Bring up a window, out of its icon if it is minimized.
+    Bring(HWND),
+    /// A window's picture is almost back in its place, in this layer of pictures.
+    Back(HWND, HWND),
+    Desktop,
+    /// The pins were changed.
+    Pins,
+    /// The taskbar of Windows came or went.
+    Layout,
+}
+
 pub struct Bar {
+    /// The one with the tray and all that there is only one of.
+    main: bool,
+    mon: HMONITOR,
+    dpi: u32,
+    out: Vec<Cross>,
+    /// Pictures of windows stay in place: Windows is still bringing back all of them.
+    hold: bool,
+    /// The bars are out of screenshots again.
+    shot_over: bool,
     view: HWND,
     input: HWND,
     panel: Panel,
@@ -91,6 +116,8 @@ pub struct Bar {
     popup: Panel,
     /// The app a menu was asked for, and where, until the shell has answered.
     asked: Option<(String, POINT)>,
+    /// The same for a menu of an app on the bar: its identity, and where its icon is.
+    asked_here: Option<(Ident, i32)>,
     /// The windows of the app under the mouse.
     preview: Panel,
     /// That app, from when the mouse is on it, and the windows shown.
@@ -162,7 +189,8 @@ fn clip(a: RECT, to: RECT) -> RECT {
 
 impl Bar {
     /// `still`: one background picture instead of the live one; the bar then shows in screenshots.
-    pub fn new(mut still: bool) -> Result<Bar> {
+    /// `mon`: a screen other than the main one.
+    fn new(mut still: bool, mon: Option<HMONITOR>) -> Result<Bar> {
         unsafe {
             let view = window::create(WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP)?;
             let input = window::create(WS_EX_NOACTIVATE | WS_EX_LAYERED)?;
@@ -179,21 +207,31 @@ impl Bar {
             }
             let _ = RegisterShellHookWindow(input);
             let _ = drop::accept(input);
-            let _ = RegisterHotKey(Some(input), 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_R.0 as u32);
+            if mon.is_none() {
+                let _ = RegisterHotKey(Some(input), 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_R.0 as u32);
+                flight::watch(input);
+            }
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             Ok(Bar {
+                main: mon.is_none(),
+                mon: mon.unwrap_or_default(),
+                dpi: 96,
+                out: vec![],
+                hold: false,
+                shot_over: false,
                 view,
                 input,
                 panel,
                 popup,
                 asked: None,
+                asked_here: None,
                 preview,
                 peek: None,
                 peeked: vec![],
                 leaving: false,
                 banner,
                 strip,
-                flights: Flights::new(view, input)?,
+                flights: Flights::new(view)?,
                 strip_dirty: false,
                 cover_due: false,
                 still,
@@ -235,7 +273,7 @@ impl Bar {
     }
 
     /// Put the bar on screen.
-    pub fn start(&mut self) -> Result<()> {
+    fn start(&mut self) -> Result<()> {
         if self.still {
             std::thread::sleep(std::time::Duration::from_millis(300)); // let the hidden taskbar leave the picture
         }
@@ -245,21 +283,44 @@ impl Bar {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         self.show(self.visible);
-        tray::start(self.input);
-        toasts::start(self.input);
-        crate::update::start(self.input);
-        winkey::start(self.input);
+        if self.main {
+            tray::start(self.input);
+            toasts::start(self.input);
+            crate::update::start(self.input);
+            winkey::start(self.input);
+        }
         arm_minute(self.input);
         Ok(())
     }
 
     /// Leave nothing half done in other apps' windows.
-    pub fn end(&mut self) {
+    fn end(&mut self) {
         self.flights.clear().into_iter().for_each(raise);
     }
 
+    fn all_windows(&self) -> [HWND; 8] {
+        [self.view, self.input, self.panel.hwnd, self.popup.hwnd, self.preview.hwnd, self.banner.hwnd, self.strip.hwnd, self.flights.sky]
+    }
+
+    fn owns(&self, h: HWND) -> bool {
+        self.all_windows().contains(&h)
+    }
+
+    /// Its screen is gone.
+    fn dismantle(mut self) {
+        self.end();
+        for p in [&mut self.panel, &mut self.popup, &mut self.preview, &mut self.banner] {
+            p.close();
+        }
+        drop::refuse(self.input);
+        // What draws into the windows goes before them.
+        (self.surface, self.gpu) = (None, None);
+        self.strip.hide();
+        self.all_windows().into_iter().for_each(|h| _ = unsafe { DestroyWindow(h) });
+    }
+
     /// Is there anything to draw?
-    pub fn busy(&self) -> bool {
+    fn busy(&self) -> bool {
         self.dirty || self.strip_dirty || self.animating() || [&self.panel, &self.popup, &self.preview, &self.banner].iter().any(|p| p.dirty && p.visible())
     }
 
@@ -274,7 +335,7 @@ impl Bar {
     }
 
     fn slots(&self, s: f32) -> (Vec<Slot>, f32) {
-        slots(self.apps.len(), self.overflow, self.tray.len(), s)
+        slots(self.apps.len(), self.overflow, self.tray.len(), self.main, s)
     }
 
     fn drop_bitmaps(&mut self) {
@@ -311,9 +372,11 @@ impl Bar {
     /// (Re)build everything that depends on the display: monitor, scale, device.
     fn display_changed(&mut self) -> Result<()> {
         unsafe {
-            let mon = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+            if self.main {
+                self.mon = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+            }
             let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let _ = GetMonitorInfoW(mon, &mut info);
+            let _ = GetMonitorInfoW(self.mon, &mut info);
             self.monitor = info.rcMonitor;
             self.drop_bitmaps(); // they belong to the old device
             self.panel.close();
@@ -323,7 +386,7 @@ impl Bar {
             self.strip.hide();
             self.flights.clear().into_iter().for_each(raise);
             (self.surface, self.gpu) = (None, None);
-            let gpu = Gpu::new(self.input, mon, self.still)?;
+            let gpu = Gpu::new(self.input, self.mon, self.still)?;
             self.surface = Some(gpu.surface(self.view)?);
             self.gpu = Some(gpu);
             if !self.visible {
@@ -341,11 +404,8 @@ impl Bar {
         if self.gpu.is_none() {
             return;
         }
-        let (mut dx, mut dy) = (96, 96);
-        unsafe {
-            let mon = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
-            let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-        }
+        let dx = self.dpi_now();
+        self.dpi = dx;
         let mut s = dx as f32 / 96.0;
         let m = self.monitor;
         let room = (m.right - m.left) as f32 - 2.0 * SIDE * s;
@@ -354,7 +414,9 @@ impl Bar {
         if s != self.s {
             self.s = s;
             self.fonts = None;
-            unsafe { SetTimer(Some(self.input), TIMER_AHEAD, 3000, None) };
+            if self.main {
+                unsafe { SetTimer(Some(self.input), TIMER_AHEAD, 3000, None) };
+            }
             self.apps.iter_mut().for_each(|a| a.icon = Icon::Unknown);
         }
         (self.base, self.width) = self.slots(s);
@@ -366,7 +428,7 @@ impl Bar {
         let mut bottom = m.bottom;
         if !taskbar::hidden() {
             let mut t = RECT::default();
-            if unsafe { GetWindowRect(explorer_tray(), &mut t) }.is_ok() && t.bottom == m.bottom && t.top > m.top {
+            if unsafe { GetWindowRect(taskbar::on(self.mon), &mut t) }.is_ok() && t.bottom == m.bottom && t.top > m.top {
                 bottom = t.top;
             }
         }
@@ -393,6 +455,12 @@ impl Bar {
         self.dirty = true;
     }
 
+    fn dpi_now(&self) -> u32 {
+        let (mut x, mut y) = (96, 96);
+        let _ = unsafe { GetDpiForMonitor(self.mon, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+        x
+    }
+
     /// Capture what is behind everything on screen now.
     fn look(&self) {
         let Some(gpu) = &self.gpu else { return };
@@ -408,7 +476,7 @@ impl Bar {
     /// Fill the edge below the windows, or stop doing so.
     fn cover(&mut self) {
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = unsafe { GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut info) };
+        let _ = unsafe { GetMonitorInfoW(self.mon, &mut info) };
         let (m, edge) = (info.rcMonitor, info.rcWork.bottom);
         // Only the edge this bar stands in for the Windows taskbar on.
         self.flights.ground = (self.visible && taskbar::hidden() && edge < m.bottom).then_some(RECT { top: edge, ..m });
@@ -432,14 +500,19 @@ impl Bar {
         let count = self.apps.len();
         apps::refresh(&mut self.apps, &mut self.idents);
         let fg = unsafe { GetForegroundWindow() };
-        if fg != self.input && fg != self.panel.hwnd {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+        let other = pid != std::process::id();
+        if other {
             self.foreground = fg;
         }
-        if fg != self.input && fg != self.panel.hwnd && !screenshot::seen() && screenshot::tool(fg) {
+        if other && !screenshot::seen() && screenshot::tool(fg) {
             screenshot::show();
         }
         self.flashing.remove(&(fg.0 as isize));
-        let visible = !self.fullscreen(fg);
+        // With the focus on another screen, what is in front on this one counts.
+        let here = fg.is_invalid() || unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) } == self.mon;
+        let visible = !if here { Some(fg) } else { apps::front_on(self.mon) }.is_some_and(|h| self.fullscreen(h));
         if visible != self.visible {
             self.visible = visible;
             self.close_panel();
@@ -449,7 +522,9 @@ impl Bar {
                 self.flights.clear().into_iter().for_each(raise);
             }
             self.show(visible);
-            toasts::enable(visible);
+            if self.main {
+                toasts::enable(visible);
+            }
         }
         if self.apps.len() != count {
             self.layout();
@@ -465,7 +540,9 @@ impl Bar {
             let _ = ShowWindow(self.view, cmd);
             let _ = ShowWindow(self.input, cmd);
         }
-        winkey::enable(on);
+        if self.main {
+            winkey::enable(on);
+        }
         if let Some(g) = &self.gpu {
             g.pause(!on);
         }
@@ -678,6 +755,7 @@ impl Bar {
         let open = self.panel.owner();
         self.close_panel();
         self.close_preview();
+        self.asked_here = None;
         // Not again until the mouse has been elsewhere.
         self.peek = self.hit().and_then(|k| if let Kind::App(i) = k { Some(self.apps.get(i)?.id.clone()) } else { None });
         match (self.hit(), button) {
@@ -698,9 +776,23 @@ impl Bar {
             (Some(Kind::Clock), WM_LBUTTONUP) if open != Some(CALENDAR) => self.open(Box::new(Calendar::new()), CALENDAR),
             (Some(Kind::App(i)), WM_LBUTTONUP) => self.activate(i),
             (Some(Kind::App(i)), WM_MBUTTONUP) => self.launch(i),
-            (Some(Kind::App(i)), WM_RBUTTONUP) => self.open(Box::new(app_menu(&self.apps[i])), MENU),
+            (Some(Kind::App(i)), WM_RBUTTONUP) => {
+                let id = self.apps[i].id.clone();
+                let ids = [&id.aumid].into_iter().filter(|a| !a.is_empty()).cloned().chain(verbs::ids_of_exe(&id.exe)).collect();
+                verbs::ask_recent(self.input, name_of(&id), ids);
+                self.asked_here = Some((id, self.spot().0));
+                unsafe { SetTimer(Some(self.input), TIMER_VERBS, 250, None) };
+            }
             (_, WM_RBUTTONUP) => self.open(Box::new(bar_menu()), MENU),
             _ => {}
+        }
+    }
+
+    fn toggle_start(&mut self) {
+        let open = self.panel.owner();
+        self.close_panel();
+        if open != Some(START) {
+            self.open_start();
         }
     }
 
@@ -777,14 +869,28 @@ impl Bar {
         self.open_popup(Menu(rows), at);
     }
 
+    /// The menu of an app on the bar, with the files it has opened lately.
+    fn open_bar_menu(&mut self, recent: Vec<(String, String)>) {
+        let _ = unsafe { KillTimer(Some(self.input), TIMER_VERBS) };
+        let Some((id, x)) = self.asked_here.take() else { return };
+        let Some(a) = self.apps.iter().find(|a| a.id == id) else { return };
+        self.open_at(x, true, Box::new(app_menu(a, recent)), MENU);
+    }
+
     /// Open a panel above whatever is under the mouse.
     fn open(&mut self, view: Box<dyn View>, owner: u32) {
+        let (x, icon) = self.spot();
+        self.open_at(x, icon, view, owner);
+    }
+
+    /// The middle of what is under the mouse, on the screen, and whether that is an icon.
+    fn spot(&self) -> (i32, bool) {
         let kind = self.hit();
         let x = match self.shown.iter().find(|s| Some(s.kind) == kind && s.kind != Kind::Sep) {
             Some(s) => self.left + s.x + s.w / 2.0,
             None => self.mouse.0,
         };
-        self.open_at(self.win.left + x as i32, kind.is_some_and(Kind::is_icon), view, owner);
+        (self.win.left + x as i32, kind.is_some_and(Kind::is_icon))
     }
 
     /// `icons`: clear of the icons, which stand taller while the mouse is on them.
@@ -807,6 +913,9 @@ impl Bar {
 
     /// Show the notifications there are now, in the corner where Windows has them.
     fn show_toasts(&mut self) {
+        if !self.main {
+            return;
+        }
         let all = toasts::current();
         let Some(gpu) = self.gpu.as_ref().filter(|_| self.visible) else { return };
         if all.is_empty() {
@@ -924,13 +1033,10 @@ impl Bar {
         let front = w.contains(&self.foreground) && !unsafe { IsIconic(self.foreground) }.as_bool();
         match (w.as_slice(), front) {
             ([], _) => self.launch(i),
-            ([one], true) => {
-                self.fly_down(*one);
-                let _ = unsafe { ShowWindowAsync(*one, SW_MINIMIZE) };
-            }
+            ([one], true) => self.out.push(Cross::Minimize(*one)),
             // Windows are front-most first, so taking the last one walks through all of them.
-            ([.., last], true) => self.bring(*last),
-            ([first, ..], false) => self.bring(*first),
+            ([.., last], true) => self.out.push(Cross::Bring(*last)),
+            ([first, ..], false) => self.out.push(Cross::Bring(*first)),
         }
     }
 
@@ -939,6 +1045,34 @@ impl Bar {
         if let Some(gpu) = self.gpu.as_ref().filter(|_| self.visible) {
             self.flights.minimize(gpu, h);
         }
+    }
+
+    /// All of `windows`, which are on this screen, are about to be minimized. Returns the ones that were not yet.
+    fn fly_down_all(&mut self, windows: &[HWND]) -> Vec<HWND> {
+        match self.gpu.as_ref().filter(|_| self.visible) {
+            Some(gpu) => self.flights.minimize_all(gpu, windows, &self.monitor),
+            None => vec![],
+        }
+    }
+
+    /// `false`: nothing flies.
+    fn fly_up_all(&mut self, windows: &[HWND]) -> bool {
+        self.gpu.as_ref().filter(|_| self.visible).is_some_and(|gpu| self.flights.restore_all(gpu, windows))
+    }
+
+    /// Windows+Down is about to do something with `h`.
+    fn drop_down(&mut self, h: HWND) {
+        if apps::drops(h, &self.monitor) {
+            self.fly_down(h);
+        }
+    }
+
+    fn flying(&self) -> bool {
+        self.flights.active()
+    }
+
+    fn windows(&self) -> Vec<HWND> {
+        self.apps.iter().flat_map(|a| a.windows.clone()).collect()
     }
 
     /// Bring up `h`, out of its icon if it is minimized.
@@ -960,9 +1094,7 @@ impl Bar {
             Action::TogglePin(id) => {
                 if let Some(i) = find(&id) {
                     self.apps[i].pinned ^= true;
-                    if let Err(e) = apps::save_pins(&self.apps) {
-                        warn(format!("Không lưu được danh sách ghim: {e}"));
-                    }
+                    self.save_pins();
                     self.refresh();
                 }
             }
@@ -972,17 +1104,13 @@ impl Bar {
                 }
             }
             Action::CloseWindow(h) => drop(unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) }),
-            Action::Raise(h) => self.bring(h),
-            Action::ShowDesktop => {
-                for h in self.apps.iter().flat_map(|a| a.windows.clone()).collect::<Vec<_>>() {
-                    self.fly_down(h);
-                }
-                press(&[VK_LWIN, VK_D]);
-            }
+            Action::Raise(h) => self.out.push(Cross::Bring(h)),
+            Action::ShowDesktop => self.out.push(Cross::Desktop),
             Action::TaskManager => open("taskmgr.exe"),
             Action::ToggleWindowsTaskbar => {
                 taskbar::set_hidden(!taskbar::hidden());
                 self.layout();
+                self.out.push(Cross::Layout);
             }
             Action::ToggleAutostart => {
                 let done = if autostart::enabled() { autostart::disable() } else { std::env::current_exe().map_err(Error::from).and_then(|exe| autostart::enable(&exe)) };
@@ -1017,9 +1145,7 @@ impl Bar {
                     Some(a) => a.pinned ^= true,
                     None => self.apps.push(new),
                 }
-                if let Err(e) = apps::save_pins(&self.apps) {
-                    warn(format!("Không lưu được danh sách ghim: {e}"));
-                }
+                self.save_pins();
                 self.refresh();
                 self.layout();
             }
@@ -1039,6 +1165,32 @@ impl Bar {
         }
     }
 
+    fn save_pins(&mut self) {
+        if let Err(e) = apps::save_pins(&self.apps) {
+            warn(format!("Không lưu được danh sách ghim: {e}"));
+        }
+        self.out.push(Cross::Pins);
+    }
+
+    /// The bar on another screen has changed them.
+    fn reload_pins(&mut self) {
+        let old = std::mem::replace(&mut self.apps, apps::load_pins());
+        apps::refresh(&mut self.apps, &mut self.idents);
+        for o in old {
+            if let Some(a) = self.apps.iter_mut().find(|a| a.id == o.id) {
+                a.icon = o.icon;
+            }
+        }
+        self.refresh();
+        self.layout();
+    }
+
+    fn look_again(&self) {
+        if let Some(g) = &self.gpu {
+            g.look_again();
+        }
+    }
+
     fn pins_changed(&mut self, saved: std::io::Result<()>) {
         if let Err(e) = saved {
             warn(format!("Không lưu được danh sách ghim: {e}"));
@@ -1046,7 +1198,7 @@ impl Bar {
         self.panel.refresh();
     }
 
-    pub fn handle(&mut self, e: Event) {
+    fn handle(&mut self, e: Event) {
         if e.hwnd == self.popup.hwnd {
             return self.handle_popup(&e);
         }
@@ -1061,6 +1213,10 @@ impl Bar {
                 return self.reveal_panel(true);
             }
             self.banner.handle(&e); // its clicks go to the original notification
+            return;
+        }
+        // These come to every window: once is enough.
+        if e.hwnd != self.input {
             return;
         }
         match e.msg {
@@ -1088,20 +1244,16 @@ impl Bar {
             WM_TIMER if e.w.0 == TIMER_SHOT => {
                 if screenshot::over() {
                     let _ = unsafe { KillTimer(Some(self.input), TIMER_SHOT) };
-                    // What changed meanwhile was not looked at.
-                    if let Some(g) = &self.gpu {
-                        g.look_again();
-                    }
+                    self.shot_over = true; // what changed meanwhile was not looked at
                 }
             }
             WM_DRAG => self.drag((e.w.0 > 0).then(|| (e.point(), e.w.0 == 2))),
             WM_TIMER if e.w.0 == TIMER_SPRING => self.spring(),
             WM_TOASTS => self.show_toasts(),
-            WM_PRESSED => self.fly_down(HWND(e.w.0 as _)),
             WM_TRAY => self.tray_changed(),
             WM_CONTROLS => self.panel.dirty = true,
             WM_ICONS => {
-                for (id, px, image) in apps::loaded() {
+                for (id, px, image) in apps::loaded(self.input) {
                     let bitmap = image.and_then(|i| self.gpu.as_ref()?.bitmap(i.w, i.h, &i.px).ok()?.cast().ok());
                     // Read for another size, or gone since: no longer of use.
                     if let Some(a) = self.apps.iter_mut().find(|a| a.id == id && matches!(a.icon, Icon::Asked(p) if p == px)) {
@@ -1113,8 +1265,11 @@ impl Bar {
             WM_ENTRIES => self.panel.refresh(),
             WM_VERBS => {
                 // Not the answer to an earlier question.
-                if let Some(o) = verbs::answer().filter(|o| self.asked.as_ref().is_some_and(|a| a.0 == o.launch)) {
+                let Some(o) = verbs::answer() else { return };
+                if self.asked.as_ref().is_some_and(|a| a.0 == o.launch) {
                     self.open_app_menu(o);
+                } else if self.asked_here.as_ref().is_some_and(|a| name_of(&a.0) == o.launch) {
+                    self.open_bar_menu(o.recent);
                 }
             }
             WM_TIMER if e.w.0 == TIMER_PEEK => {
@@ -1122,6 +1277,7 @@ impl Bar {
                 self.open_preview();
             }
             WM_TIMER if e.w.0 == TIMER_UNPEEK => self.close_preview(),
+            WM_TIMER if e.w.0 == TIMER_VERBS && self.asked_here.is_some() => self.open_bar_menu(vec![]),
             WM_TIMER if e.w.0 == TIMER_VERBS => self.open_app_menu(Options::default()),
             WM_TIMER if e.w.0 == TIMER_AHEAD => {
                 let _ = unsafe { KillTimer(Some(self.input), TIMER_AHEAD) };
@@ -1139,13 +1295,6 @@ impl Bar {
                 self.peek_at(None);
             }
             WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => self.click(e.msg),
-            WM_HOTKEY if e.w.0 == winkey::HOTKEY as usize => {
-                let open = self.panel.owner();
-                self.close_panel();
-                if open != Some(START) {
-                    self.open_start();
-                }
-            }
             WM_HOTKEY | WM_CLOSE => unsafe { PostQuitMessage(0) },
             WM_TIMER if e.w.0 == TIMER_REFRESH => {
                 let _ = unsafe { KillTimer(Some(self.input), TIMER_REFRESH) };
@@ -1160,6 +1309,8 @@ impl Bar {
                 self.light = light_theme();
                 self.layout();
             }
+            // Also sent when a window is first put on a screen of another scale.
+            WM_DPICHANGED if self.dpi_now() == self.dpi => {}
             WM_DISPLAYCHANGE | WM_DPICHANGED => self.rebuild(),
             m if m == window::taskbar_created() => {
                 taskbar::watch();
@@ -1237,7 +1388,7 @@ impl Bar {
         }
     }
 
-    pub fn frame(&mut self) {
+    fn frame(&mut self) {
         if self.flights.at_window() {
             self.cover();
         }
@@ -1251,7 +1402,7 @@ impl Bar {
             && let Some(gpu) = &self.gpu
         {
             let sky = self.flights.sky;
-            self.flights.step(gpu, self.strip.ready()).into_iter().for_each(|h| raise_behind(h, sky));
+            self.out.extend(self.flights.step(gpu, self.strip.ready(), self.hold).into_iter().map(|h| Cross::Back(h, sky)));
             if !self.flights.active() {
                 self.strip.uncovered();
                 self.hear_tone();
@@ -1372,8 +1523,23 @@ fn cursor() -> POINT {
     p
 }
 
-fn app_menu(a: &App) -> Menu {
+/// How to tell the answer for one app from the one for another.
+fn name_of(id: &Ident) -> String {
+    format!("{}|{}", id.aumid, id.exe)
+}
+
+/// `recent`: names and paths of files.
+fn app_menu(a: &App, recent: Vec<(String, String)>) -> Menu {
     let mut rows = vec![];
+    let store = a.id.exe.is_empty() || a.id.exe.contains(r"\windowsapps\") || a.id.exe.ends_with("applicationframehost.exe");
+    for (name, path) in recent {
+        let glyph = if std::path::Path::new(&path).is_dir() { "\u{E8B7}" } else { "\u{E8A5}" };
+        // A Store app has no program to pass a file to: the one Windows has for such files gets it.
+        rows.push(Item::Row(glyph, name, if store { Action::Open(path) } else { Action::OpenWith(a.id.exe.clone(), format!("\"{path}\"")) }));
+    }
+    if !rows.is_empty() {
+        rows.push(Item::Line);
+    }
     // Too many windows would run off the screen; clicking the icon still walks through all of them.
     for h in a.windows.iter().take(10) {
         rows.push(Item::Row("\u{E737}", apps::title(*h), Action::Raise(*h)));

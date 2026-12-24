@@ -46,6 +46,10 @@ pub fn accept(bar: HWND) -> Result<()> {
     unsafe { RegisterDragDrop(bar, &target) }
 }
 
+pub fn refuse(bar: HWND) {
+    let _ = unsafe { RevokeDragDrop(bar) };
+}
+
 const FILES: FORMATETC = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
 
 impl Target {

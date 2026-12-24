@@ -65,6 +65,8 @@ pub fn refresh(bar: HWND, px: i32) {
     if BUSY.swap(true, SeqCst) {
         return;
     }
+    // Bars on screens of different scales share them: the largest does for all.
+    let px = px.max(lists().px);
     let bar = bar.0 as isize;
     std::thread::spawn(move || {
         unsafe {

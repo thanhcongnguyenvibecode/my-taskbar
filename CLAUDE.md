@@ -29,6 +29,7 @@ Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa mà
 
 **Chưa kiểm chứng**
 - Xem trước cửa sổ: hơn 8 cửa sổ; cửa sổ chạy quyền quản trị. Người dùng thấy lần hiện đầu hơi chậm, nhưng chấp nhận (24/12/2026).
+- Thanh trên màn hình phụ: mới thử bằng cách chia đôi một màn hình (`two.ps1`). Chưa thử màn hình thật: cắm / rút, khác tỉ lệ, màn hình bên trái (tọa độ âm), laptop hai card.
 - Cửa sổ bay dưới ghi chú: mới thử bằng cửa sổ thử; Illustrator thật và nút thu nhỏ của cửa sổ bị che thì chưa.
 - Bảng Start: hộp thoại Gỡ cài đặt của ứng dụng Store; Chạy với quyền quản trị; mở tệp gần đây từ menu. Phần còn lại của menu chuột phải đã thử (24/12/2026).
 - Bảng Start: các mục Ngủ, Khóa, Đăng xuất, Khởi động lại, Tắt máy (**đừng tự bấm khi thử**); gõ tiếng Việt bằng bộ gõ thật.
@@ -39,14 +40,15 @@ Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa mà
 - Windows 10, máy khác, màn hình ngoài, đổi độ phân giải, sleep / resume, Explorer khởi động lại, tự chạy sau khi đăng nhập thật.
 
 **Giới hạn đã biết**
-- Chỉ có trên màn hình chính. Tiết kiệm pin, VPN, chiếu, truyền... chỉ mở trang hoặc bảng của Windows.
+- Màn hình phụ dựng đứng: kính không có hình nền phía sau. Thông báo, khay và trung tâm điều khiển chỉ có trên màn hình chính.
+- Tiết kiệm pin, VPN, chiếu, truyền... chỉ mở trang hoặc bảng của Windows.
 - Thông báo: ảnh đại diện thay bằng icon ứng dụng; chưa gõ trả lời được. App tự vẽ thông báo phải thêm vào `SELF_DRAWN`.
 - Máy bay và ánh sáng đêm dùng cơ chế Windows không công bố (`system/switches.rs`), có thể hỏng ở bản Windows sau.
 
 ## Kiến trúc
 
-Một luồng chính giữ toàn bộ trạng thái trong `Bar`. `wndproc` (`window.rs`) chỉ xếp sự kiện vào hàng đợi; vòng lặp trong `main.rs` lấy ra và
-gọi `Bar::handle`, rồi `Bar::frame` nếu có gì cần vẽ. Không có gì chuyển động thì ngủ trong `GetMessage`. Việc chậm nằm ở luồng khác và báo về bằng
+Một luồng chính giữ toàn bộ trạng thái trong `Bars` (`bar/all.rs`): một `Bar` cho mỗi màn hình, màn hình chính trước. Việc có thể thuộc màn hình khác (thu nhỏ, mở cửa sổ, ghim) thì `Bar` đẩy vào `out` (`Cross`), `Bars` làm. `wndproc` (`window.rs`) chỉ xếp sự kiện vào hàng đợi; vòng lặp trong `main.rs` lấy ra và
+gọi `Bars::handle`, rồi `Bars::frame` nếu có gì cần vẽ. Không có gì chuyển động thì ngủ trong `GetMessage`. Việc chậm nằm ở luồng khác và báo về bằng
 `PostMessage` tới cửa sổ `input`:
 
 | Tin nhắn | Từ | Nghĩa |
@@ -61,6 +63,8 @@ gọi `Bar::handle`, rồi `Bar::frame` nếu có gì cần vẽ. Không có gì
 | `WM_ENTRIES` (+8) | `system/start.rs` | Danh sách hoặc icon của bảng Start đổi (luồng chỉ sống trong lúc đọc) |
 | `WM_SHOT` (+9) | `system/screenshot.rs` | Thanh vừa hiện trong ảnh chụp: hẹn giờ để ẩn lại |
 | `WM_ICONS` (+10) | `system/apps.rs` | Đọc xong icon của ứng dụng |
+| `WM_SWEEP` (+12) | `system/winkey.rs` | Vừa nhấn Win+D / M / Down, phím đang bị giữ lại |
+| `WM_SCREENS` (+13) | `system/taskbar.rs` | Explorer vừa hiện taskbar trên một màn hình phụ |
 | `WM_VERBS` (+11) | `system/verbs.rs` | Shell đã trả lời chuột phải trên một ứng dụng của bảng Start có những lệnh gì |
 
 Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (Start / lịch / điều khiển / menu,
@@ -104,7 +108,10 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 
 **Windows**
 - Hoạt ảnh thu nhỏ của Windows đã chạy **trước** khi `HSHELL_GETMINRECT` tới, và mọi lệnh DWM gọi lúc đó bị giữ hơn 0,1 giây. Phải tắt nó từ trước: `flight.rs` làm việc này
-  khi thanh tự thu nhỏ, hoặc khi chuột nhấn xuống ở vùng nút thu nhỏ (`EVENT_SYSTEM_CAPTURESTART`). Win+D, Win+Down bằng bàn phím vẫn dùng hoạt ảnh gốc.
+  khi thanh tự thu nhỏ, hoặc khi chuột nhấn xuống ở vùng nút thu nhỏ (`EVENT_SYSTEM_CAPTURESTART`).
+- Win+D, Win+M, Win+Down: `winkey.rs` giữ phím lại, báo `WM_SWEEP`, thanh chụp hình rồi mới gửi phím đi (`pass_on`). Lúc giữ phải gửi thêm phím ảo 0xFF, nếu không Windows tưởng
+  phím Win nhấn riêng và mở Start gốc. Win+D lần hai: các cửa sổ bay lên trước, gần tới nơi mới gửi phím, để chính Windows mở lại. Windows mở từng cửa sổ một và lộ màn hình nền thêm một lần ở giữa: hình phải đứng yên tới khi xong (`SETTLED`), nếu không sẽ nháy. Cửa sổ bị cửa sổ khác che kín
+  không bay, chỉ tắt hoạt ảnh gốc (`quiet`). Win+Down chỉ bay khi cửa sổ sẽ thu nhỏ (`apps::drops`).
 - Hút vào icon vẽ bằng một ảnh chụp và shader `genie`. Đừng ghép từ nhiều DWM thumbnail: 120 dải chỉ được 36 hình/giây. Ảnh và vùng vẽ nhỏ hơn thật 2-3 lần (`coarse`):
   để nguyên cỡ thì RAM lên 144 MB. Chỉ giữ ảnh của 5 cửa sổ thu nhỏ gần nhất (`KEEP`); cửa sổ cũ hơn mở lại bằng hoạt ảnh gốc.
 - Ảnh bay mờ hơn cửa sổ thật, nên cắt thẳng sang cửa sổ trông như giật. Khi mở lại, cửa sổ thật được gọi lên **trước** khi ảnh tới nơi (`ASK`), có 40 ms để tự vẽ
@@ -113,6 +120,8 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Có cửa sổ khác nằm trên (ví dụ một ghi chú luôn nổi trên cùng) thì chụp màn hình sẽ dính nó. Khi đó `flight.rs` xin hình từ chính cửa sổ (`system/print.rs`, `PrintWindow`,
   15-50 ms, Illustrator 80-115 ms) ở luồng khác, chờ tối đa 150 ms (`ANSWER`), quá thì dùng hoạt ảnh gốc. `sky` phải là topmost **trước** khi được đặt sau ghi chú: đặt sau cửa sổ topmost
   cuối cùng thì nó thành cửa sổ thường, và cửa sổ mở lại nhảy lên trên nó.
+- Màn hình phụ có thanh khi và chỉ khi Windows có taskbar ở đó (`Shell_SecondaryTrayWnd`), nên công tắc trong Cài đặt của Windows vẫn có tác dụng. Taskbar gốc chỉ bị ẩn
+  sau khi thanh ở đó đã chạy được. Mỗi thanh có `Gpu` riêng (màn hình ngoài của laptop có thể nối vào card khác), nhưng các màn hình cùng card chung một `Device`: không chung thì hai thanh là 100–106 MB. Một tiến trình chỉ được nhân bản mỗi màn hình một lần.
 - Tiến trình canh giữ phải là con của Explorer (`spawn_under_explorer`), nếu không đóng terminal sẽ giết cả hai và mất taskbar.
 - Khi thoát gọi `TerminateProcess`: giải phóng đối tượng GPU từng mất vài giây.
 - Cửa sổ thông báo của Windows luôn "visible", chỉ bị cloak: phải nghe `EVENT_OBJECT_UNCLOAKED`. `EnumWindows` không liệt kê nó, dùng `FindWindowExW`.
@@ -163,6 +172,8 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `sizes.ps1` | Chụp thanh và các bảng ở 100, 125, 200, 300 % và màn hình thấp |
 | `minimize.ps1` | Đường bay của cửa sổ khi thu nhỏ / mở lại. Mượn chuột 0,2 giây |
 | `covered.ps1` | Cửa sổ bay dưới một ghi chú luôn nổi trên cùng, ghi chú vẫn nguyên. Che màn hình vài giây, không đụng chuột |
+| `covered.ps1 -Keys` | Như trên, thêm Win+Down và Win+D hai lần. **Bấm phím thật**, thu nhỏ mọi cửa sổ trong chốc lát: chỉ chạy khi máy rảnh |
+| `two.ps1` | Hai thanh, mỗi thanh nửa màn hình; RAM |
 | `desktop.ps1` | Nút "Về màn hình chính". Thu nhỏ mọi cửa sổ trong chốc lát |
 | `notify.ps1` | Thông báo Windows, thông báo app tự vẽ, trả lại bản gốc khi thanh bị giết |
 | `drag.ps1` | Kéo thả thật. **Chiếm chuột** khoảng 15 giây: chỉ chạy khi người dùng không dùng máy (`idle.ps1` cho biết số ms từ lần chạm chuột / phím cuối) |
@@ -177,4 +188,5 @@ Số đo gần nhất (22/12/2026, Intel UHD, 165 Hz): RAM riêng 54–84 MB (b�
 nội dung chuyển động ngay sau thanh (kính phải vẽ lại);
 chuyển tháng khoảng 165 khung/giây.
 Trên PC (RTX 3060, 59 Hz, 24/12/2026, sau `settle`): đứng yên hay cuộn trang đều dưới 1 % một nhân, RAM riêng 66–67 MB, bảng Start hiện sau 30–80 ms.
+Hai thanh thử trên một màn hình (`two.ps1`, `--still`, 24/12/2026): 86 MB so với 79 MB của một thanh; mở Start 92 MB, sau vài menu 98 MB. Màn hình thứ hai thật còn thêm ảnh nền của nó: đo lại khi có.
 Khi đo: màn hình bật, con trỏ không nằm trên thanh (nhãn hiện ra thì kính phải vẽ theo nền), không ai chạm máy.
