@@ -146,16 +146,24 @@ pub fn exe_of(h: HWND) -> String {
     }
 }
 
-fn shell_item<T: Interface>(path: &str) -> Result<T> {
+pub fn shell_item<T: Interface>(path: &str) -> Result<T> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }
 }
 
+/// Goes before the id of an app.
+pub const APPS_FOLDER: &str = "shell:AppsFolder\\";
+
 fn apps_folder(aumid: &str) -> String {
-    format!("shell:AppsFolder\\{aumid}")
+    format!("{APPS_FOLDER}{aumid}")
 }
 
 fn pins_file() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("my-taskbar").join("pins.txt")
+}
+
+/// The app `launch` of the Start menu, whose program is `exe`, as a pin of the bar.
+pub fn pin_of(name: &str, launch: &str, exe: &str) -> App {
+    pin(name.into(), Ident::new(launch.strip_prefix(APPS_FOLDER).unwrap_or_default(), exe), launch.into())
 }
 
 fn pin(name: String, id: Ident, launch: String) -> App {
@@ -335,7 +343,7 @@ pub fn shell_picture(wic: &IWICImagingFactory, name: &str, px: i32, how: SIIGBF)
     }
 }
 
-fn item_name(i: &IShellItem, form: SIGDN) -> Option<String> {
+pub fn item_name(i: &IShellItem, form: SIGDN) -> Option<String> {
     unsafe {
         let p = i.GetDisplayName(form).ok()?;
         let s = p.to_string().ok();

@@ -10,6 +10,7 @@ pub mod switches;
 pub mod taskbar;
 pub mod toasts;
 pub mod tray;
+pub mod verbs;
 pub mod winkey;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -29,10 +30,15 @@ pub fn press(keys: &[VIRTUAL_KEY]) {
 
 /// Open a file, program or URI the way Explorer does, without waiting for it: on a struggling PC this can take long.
 pub fn open(target: &str) {
-    let target = HSTRING::from(target);
+    open_with(target, "");
+}
+
+/// The same with something to pass on.
+pub fn open_with(target: &str, arguments: &str) {
+    let (target, arguments) = (HSTRING::from(target), HSTRING::from(arguments));
     std::thread::spawn(move || unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-        ShellExecuteW(None, None, &target, None, None, SW_SHOWNORMAL);
+        ShellExecuteW(None, None, &target, &arguments, None, SW_SHOWNORMAL);
     });
 }
 

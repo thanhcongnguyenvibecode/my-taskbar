@@ -90,6 +90,11 @@ fn parse(b: &[u8]) -> Option<Notify> {
 }
 
 impl Icon {
+    /// Nothing the bar would show or use differs.
+    fn same(&self, o: &Icon) -> bool {
+        (self.hwnd, self.callback, self.version, self.hidden, &self.tip) == (o.hwnd, o.callback, o.version, o.hidden, &o.tip) && self.image.as_ref().map(Arc::as_ptr) == o.image.as_ref().map(Arc::as_ptr)
+    }
+
     fn is(&self, n: &Notify) -> bool {
         if n.guid.is_some() { self.guid == n.guid } else { self.hwnd == n.hwnd as isize && self.uid == n.uid }
     }
@@ -127,6 +132,16 @@ fn callbacks(version: u32, uid: u32, up: u32, double: bool, p: POINT) -> Vec<(us
 /// Icons to draw, in the order they arrived.
 pub fn icons() -> Vec<Icon> {
     ICONS.lock().unwrap().iter().filter(|i| !i.hidden && i.callback != 0 && i.image.is_some()).cloned().collect()
+}
+
+/// Vietnamese input methods: their icon tells the language that is being typed.
+const TYPING: [&str; 4] = ["unikey", "evkey", "openkey", "gotiengviet"];
+
+/// The one of `icons` that stays on the bar while the others are folded away: of those the user keeps on the taskbar
+/// the input method, or else the first. Only one, since some never hold still, and each change draws the bar.
+pub fn kept(icons: &[Icon]) -> Option<usize> {
+    let typing = |i: &Icon| i.exe.rsplit('\\').next().is_some_and(|name| TYPING.iter().any(|t| name.starts_with(t)));
+    icons.iter().position(|i| i.promoted && typing(i)).or_else(|| icons.iter().position(|i| i.promoted))
 }
 
 /// Read again which icons the user keeps visible (Settings > Taskbar > Other system tray icons).
@@ -222,6 +237,8 @@ fn on_copy_data(w: WPARAM, l: LPARAM) -> isize {
 fn record(n: Notify) {
     let mut icons = ICONS.lock().unwrap();
     let known = icons.iter().position(|i| i.is(&n));
+    let before = known.map(|k| icons[k].clone());
+    let mut now = None;
     match (n.message, known) {
         (NIM_DELETE, Some(k)) => drop(icons.remove(k)),
         (NIM_ADD | NIM_MODIFY | NIM_SETVERSION, _) => {
@@ -249,11 +266,15 @@ fn record(n: Notify) {
             {
                 i.image = Some(Arc::new(new));
             }
+            now = Some(i.clone());
         }
         _ => return,
     }
     drop(icons);
-    changed();
+    // Many apps repeat themselves every few seconds.
+    if !matches!((&before, &now), (Some(a), Some(b)) if a.same(b)) {
+        changed();
+    }
 }
 
 thread_local! {
@@ -413,6 +434,15 @@ mod tests {
         let v4 = callbacks(4, 7, WM_RBUTTONUP, false, p);
         assert_eq!(v4[2], (20 << 16 | 10, (7 << 16 | WM_CONTEXTMENU) as isize));
         assert_eq!(callbacks(3, 7, WM_LBUTTONUP, true, p), [(7, WM_LBUTTONDBLCLK as isize), (7, WM_LBUTTONUP as isize)]);
+    }
+
+    #[test]
+    fn one_icon_is_kept() {
+        let icon = |exe: &str, promoted| Icon { exe: exe.into(), promoted, ..Default::default() };
+        let (cal, other, key) = (icon(r"c:\unikey\displaycal.exe", true), icon(r"c:\a\b.exe", false), icon(r"c:\x\unikeynt.exe", true));
+        assert_eq!(kept(&[other.clone(), cal.clone(), key]), Some(2));
+        assert_eq!(kept(&[other.clone(), cal, icon(r"c:\x\unikeynt.exe", false)]), Some(1), "hidden by the user");
+        assert_eq!(kept(&[other]), None);
     }
 
     #[test]

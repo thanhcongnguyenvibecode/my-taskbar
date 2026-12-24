@@ -30,7 +30,7 @@ pub enum Kind {
     Start,
     App(usize),
     Sep,
-    /// Shows or hides the tray icons Windows keeps in its overflow.
+    /// Shows or hides all tray icons but one.
     Chevron,
     Tray(usize),
     Status,

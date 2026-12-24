@@ -10,7 +10,7 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 ## Sử dụng
 
 - **Thoát, trả lại taskbar Windows:** `Ctrl+Alt+Shift+R`, hoặc chuột phải vào chỗ trống trên thanh > Thoát.
-- **Nút Start** hoặc phím Win mở bảng Start bằng kính: ghim, gần đây, ứng dụng theo nhóm, nguồn. Gõ để tìm (không cần dấu), mũi tên và Enter để chọn, chuột phải để ghim / bỏ ghim. Chuột phải vào nút: menu Win+X. Phím Win cũng mở bảng này; `Ctrl+Esc` mở Start của Windows.
+- **Nút Start** hoặc phím Win mở bảng Start bằng kính: ghim, gần đây, ứng dụng theo nhóm, nguồn. Gõ để tìm (không cần dấu), mũi tên và Enter để chọn, chuột phải vào ứng dụng: các lệnh như trong Start của Windows (tệp gần đây, quyền quản trị, vị trí tệp, ghim, gỡ cài đặt). Chuột phải vào nút: menu Win+X. Phím Win cũng mở bảng này; `Ctrl+Esc` mở Start của Windows.
 - **Icon ứng dụng:** chuột trái mở / chuyển / thu nhỏ, chuột giữa mở cửa sổ mới, chuột phải ghim, đóng, chọn cửa sổ.
 - **Kéo tệp vào icon:** thả ngay để mở bằng ứng dụng đó, hoặc dừng nửa giây để cửa sổ của nó nổi lên rồi thả vào trong.
 - **Thông báo** của Windows và của Zalo hiện theo kiểu kính; bấm vào vẫn mở đúng nội dung như thông báo gốc. App tự vẽ thông báo khác: thêm vào `SELF_DRAWN` trong `src/system/toasts.rs`.
@@ -19,7 +19,7 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 - **Dưới cửa sổ lớn**, dải trống ở đáy màn hình mang màu nền của cửa sổ ở mép dưới (một màu phẳng, không phản chiếu), không lộ hình nền.
 - **Chuột phải vào chỗ trống:** về màn hình chính (chọn lần nữa để các cửa sổ trở lại), Cài đặt Windows, Task Manager, ẩn / hiện taskbar Windows, tự chạy cùng Windows, cập nhật.
 - **Chụp màn hình:** thanh có trong ảnh khi dùng PrtSc, Win+PrtSc, Win+Shift+S hoặc Snipping Tool. Quay và chia sẻ màn hình thì không thấy thanh.
-- **Khay hệ thống** nằm ngay trên thanh; nút `<` mở các icon ẩn. Chọn icon luôn hiện trong Settings > Personalization > Taskbar > Other system tray icons.
+- **Khay hệ thống** nằm ngay trên thanh, thu gọn còn đúng một icon: bộ gõ tiếng Việt (UniKey, EVKey, OpenKey, GoTiengViet), nếu không có thì icon đầu tiên trong các icon bật ở Settings > Personalization > Taskbar > Other system tray icons. Nút `<` hiện tất cả.
 - Danh sách ghim lấy từ taskbar Windows; khi bạn ghim / bỏ ghim, nó được lưu ở `%APPDATA%\my-taskbar\pins.txt`.
 
 | Tham số | Tác dụng |

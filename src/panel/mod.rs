@@ -24,6 +24,8 @@ pub enum Outcome {
     Keep,
     /// Close, then do this.
     Do(Action),
+    /// Do this next to the panel, which stays open.
+    Ask(Action),
 }
 
 /// Contents of a panel. Coordinates are dip from its top left corner; ids are whatever `paint` gives its buttons.
@@ -31,7 +33,7 @@ pub trait View {
     fn size(&self) -> (f32, f32);
     fn paint(&self, ui: &mut Ui);
     fn click(&mut self, id: u32) -> Outcome;
-    /// What the right button does on `_id`.
+    /// What the right button does on `_id`, next to the panel.
     fn menu(&self, _id: u32) -> Option<Action> {
         None
     }
@@ -66,6 +68,14 @@ pub trait View {
     }
 }
 
+/// Where a panel goes.
+pub enum Place {
+    /// Centred on x, its bottom just above y.
+    Above(i32, i32),
+    /// A corner here, to whichever side there is room.
+    Corner(POINT),
+}
+
 /// Room around the glass for its shadow, dip.
 const EDGE: f32 = 22.0;
 const GAP: f32 = 9.0;
@@ -86,6 +96,8 @@ pub struct Panel {
     shown: bool,
     hits: Vec<(windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, u32)>,
     hover: Option<u32>,
+    /// A menu is open for what `hover` says: that stays lit.
+    held: bool,
     sliding: Option<u32>,
     /// Wheel movement short of a notch: touchpads send many small ones.
     turn: i32,
@@ -94,27 +106,35 @@ pub struct Panel {
 impl Panel {
     pub fn new(passive: bool) -> Result<Panel> {
         let hwnd = window::create(WS_EX_NOREDIRECTIONBITMAP | if passive { WS_EX_NOACTIVATE } else { Default::default() })?;
-        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], hover: None, sliding: None, turn: 0 })
+        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], hover: None, held: false, sliding: None, turn: 0 })
     }
 
     pub fn owner(&self) -> Option<u32> {
         self.view.as_ref().map(|_| self.owner)
     }
 
-    /// Lay the panel out centred on `x`, its bottom just above `y`. It shows itself once the
-    /// desktop behind it was captured.
-    pub fn open(&mut self, view: Box<dyn View>, owner: u32, gpu: &Gpu, monitor: RECT, (x, y): (i32, i32), s: f32) -> Result<()> {
+    /// Lay the panel out within `area`. It shows itself once the desktop behind it was captured.
+    pub fn open(&mut self, view: Box<dyn View>, owner: u32, gpu: &Gpu, area: RECT, place: Place, s: f32) -> Result<()> {
         self.close();
         let (w, h) = view.size();
         // On a low screen the whole panel shrinks rather than losing its top.
-        let s = s.min((y - monitor.top) as f32 / (h + 2.0 * GAP));
+        let floor = if let Place::Above(_, y) = place { y } else { area.bottom };
+        let s = s.min((floor - area.top) as f32 / (h + 2.0 * GAP));
         let (pw, ph) = (((w + 2.0 * EDGE) * s).ceil() as i32, ((h + 2.0 * EDGE) * s).ceil() as i32);
         // The shadow may leave the screen, the glass keeps its distance.
         let slack = ((EDGE - GAP) * s) as i32;
-        let left = (x - pw / 2).min(monitor.right - pw + slack).max(monitor.left - slack);
-        let bottom = y - (GAP * s) as i32 + (EDGE * s) as i32;
+        let (left, bottom) = match place {
+            Place::Above(x, y) => (x - pw / 2, y - (GAP * s) as i32 + (EDGE * s) as i32),
+            Place::Corner(p) => {
+                let (edge, w, h) = ((EDGE * s) as i32, (w * s) as i32, (h * s) as i32);
+                let left = if p.x + w > area.right { p.x - w } else { p.x };
+                let bottom = if p.y + h > area.bottom { p.y } else { p.y + h };
+                (left - edge, (bottom + edge).max(area.top + ph - slack))
+            }
+        };
+        let left = left.min(area.right - pw + slack).max(area.left - slack);
         self.rect = RECT { left, top: bottom - ph, right: left + pw, bottom };
-        (self.s, self.owner, self.hover, self.sliding, self.turn) = (s, owner, None, None, 0);
+        (self.s, self.owner, self.hover, self.held, self.sliding, self.turn) = (s, owner, None, false, None, 0);
         self.surface = Some(gpu.surface(self.hwnd)?);
         self.view = Some(view);
         self.dirty = true;
@@ -174,6 +194,28 @@ impl Panel {
         }
     }
 
+    /// Keep what was pressed last lit while there is a menu for it, or no longer.
+    pub fn hold(&mut self, on: bool) {
+        if self.held && !on {
+            self.hover = None;
+        }
+        self.dirty |= self.held != on && self.shown;
+        self.held = on;
+    }
+
+    /// The upper edge of the button under the mouse, in its middle, on the screen.
+    pub fn spot(&self) -> Option<POINT> {
+        let r = self.hits.iter().find(|h| Some(h.1) == self.hover)?.0;
+        let px = |v: f32| ((v + EDGE) * self.s) as i32;
+        Some(POINT { x: self.rect.left + px((r.left + r.right) / 2.0), y: self.rect.top + px(r.top) })
+    }
+
+    /// `rect` without the room for the shadow.
+    pub fn glass(&self) -> RECT {
+        let (r, edge) = (self.rect, (EDGE * self.s) as i32);
+        RECT { left: r.left + edge, top: r.top + edge, right: r.right - edge, bottom: r.bottom - edge }
+    }
+
     pub fn rect(&self) -> RECT {
         self.rect
     }
@@ -222,6 +264,10 @@ impl Panel {
         self.dirty = true;
         match self.view.as_mut()?.click(id) {
             Outcome::Keep => None,
+            Outcome::Ask(a) => {
+                self.hover = Some(id);
+                Some(a)
+            }
             Outcome::Do(a) => {
                 self.close();
                 Some(a)
@@ -233,6 +279,7 @@ impl Panel {
         let (x, y) = self.at(e);
         let view = self.view.as_mut()?;
         match e.msg {
+            WM_MOUSELEAVE | WM_MOUSEMOVE if self.held => {}
             WM_MOUSELEAVE => {
                 (self.hover, self.dirty) = (None, true);
             }
@@ -276,7 +323,7 @@ impl Panel {
             WM_RBUTTONUP => {
                 let id = self.hits.iter().rev().find(|h| inside(&h.0, x, y)).map(|h| h.1)?;
                 let action = view.menu(id)?;
-                self.close();
+                (self.hover, self.dirty) = (Some(id), true);
                 return Some(action);
             }
             WM_MOUSEWHEEL => {

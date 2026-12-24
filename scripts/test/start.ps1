@@ -8,6 +8,6 @@ StartBar $dev '--still'; $p=[W]::Panel()
 Open; "start $(PanelShown)"; Start-Sleep 7; PanelShot "$out\s0.png"
 1..5|%{Send $p 0x20A 0 0 (-120 -shl 16)}; Start-Sleep -m 500; PanelShot "$out\s1.png"
 TypeText 'python'; PanelShot "$out\s2.png"; TypeText ([string][char]127); 1..40|%{Send $p 0x20A 0 0 (-120 -shl 16)}; Start-Sleep -m 500; PanelShot "$out\s3.png"
-Send $p 0x100 0 0 0x1B; Start-Sleep -m 400; Open; At 74 160 0x205; "app menu $(PanelShown)"; PanelShot "$out\s4.png"; Send $p 0x100 0 0 0x1B; Start-Sleep -m 400
-Open; At 682 641; "power menu $(PanelShown)"; PanelShot "$out\s5.png"; Send $p 0x100 0 0 0x1B; Start-Sleep -m 300; StopBar
+Send $p 0x100 0 0 0x1B; Start-Sleep -m 400; Open; At 74 160 0x205; "app menu $(PanelShown)"; PanelShot "$out\s4.png"; 1..2|%{Send $p 0x100 0 0 0x1B; Start-Sleep -m 400} # the menu, then the panel
+Open; At 682 641; "power menu $(PanelShown)"; PanelShot "$out\s5.png"; 1..2|%{Send $p 0x100 0 0 0x1B; Start-Sleep -m 300}; StopBar
 & "$PSScriptRoot\join.ps1" "$out\start.png" (0..5|%{"$out\s$_.png"}); "see $out\start.png"

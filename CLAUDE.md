@@ -28,6 +28,7 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
+- Bảng Start: hộp thoại Gỡ cài đặt của ứng dụng Store; Chạy với quyền quản trị; mở tệp gần đây từ menu. Phần còn lại của menu chuột phải đã thử (24/12/2026).
 - Bảng Start: các mục Ngủ, Khóa, Đăng xuất, Khởi động lại, Tắt máy (**đừng tự bấm khi thử**); gõ tiếng Việt bằng bộ gõ thật.
 - Ảnh xem trước trong thông báo của Snipping Tool thật (mới thử bằng thông báo giả lập). Thông báo Zalo thật đã đúng (24/12/2026).
 - Kéo tệp thật vào Illustrator (mới xác nhận Illustrator 2022 nhận tệp ảnh).
@@ -58,9 +59,10 @@ gọi `Bar::handle`, rồi `Bar::frame` nếu có gì cần vẽ. Không có gì
 | `WM_ENTRIES` (+8) | `system/start.rs` | Danh sách hoặc icon của bảng Start đổi (luồng chỉ sống trong lúc đọc) |
 | `WM_SHOT` (+9) | `system/screenshot.rs` | Thanh vừa hiện trong ảnh chụp: hẹn giờ để ẩn lại |
 | `WM_ICONS` (+10) | `system/apps.rs` | Đọc xong icon của ứng dụng |
+| `WM_VERBS` (+11) | `system/verbs.rs` | Shell đã trả lời chuột phải trên một ứng dụng của bảng Start có những lệnh gì |
 
 Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (Start / lịch / điều khiển / menu,
-nhận tiêu điểm), `banner` (thông báo, không lấy tiêu điểm), `strip` (dải lấp đáy màn hình, nằm ngay sau cửa sổ lớn),
+nhận tiêu điểm), `popup` (menu cạnh bảng Start, không lấy tiêu điểm: phím tới `panel` rồi mới chuyển sang nó), `banner` (thông báo, không lấy tiêu điểm), `strip` (dải lấp đáy màn hình, nằm ngay sau cửa sổ lớn),
 `sky` (`bar/flight.rs`: chỉ hiện trong lúc cửa sổ bị hút vào / chui ra khỏi icon, nằm ngay sau `view`, chuột đi xuyên qua; đoạn trong thanh do chính thanh vẽ, trên kính và dưới icon).
 
 Tiến trình thứ hai, `my-taskbar.exe --guard <pid>`, chờ thanh kết thúc theo bất kỳ cách nào rồi hiện lại taskbar Windows và thông báo gốc.
@@ -73,6 +75,7 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 **Đồ họa**
 - Luồng chụp nền phải có **thiết bị D3D riêng**. Dùng chung thì `AcquireNextFrame` và `Map` khóa luồng vẽ tới 435 ms (lịch bị khựng).
 - Hai thiết bị đó phải tạo với `PREVENT_INTERNAL_THREADING_OPTIMIZATIONS`; thiếu cờ này driver Intel ngốn thêm khoảng 20 MB mỗi thiết bị, vượt 100 MB.
+- Đừng để `Map` chờ GPU: driver NVIDIA chờ bằng cách quay vòng, 6,5 ms cả một nhân cho mỗi khung (15 % CPU khi cuộn trang). `Capture::settle` ngủ tới khi GPU xong rồi mới đọc.
 - Bề mặt của bảng tạo lúc mở, bỏ lúc đóng, rồi gọi `trim` / `release_unused`; nếu không bộ nhớ không được trả.
 - Mỗi lần thanh vẽ, vùng đó lại bị báo "đã đổi". `capture.rs` so ảnh thu nhỏ để không tự vẽ lại mãi. Khung đầu tiên của duplication có thể rỗng (`LastPresentTime == 0`).
 - Các cửa sổ của thanh bị loại khỏi ảnh chụp (`WDA_EXCLUDEFROMCAPTURE`). `system/screenshot.rs` cho chúng hiện lại khoảng 2,5 giây khi bấm phím chụp
@@ -82,7 +85,8 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Cửa sổ rộng hết màn hình bay cùng dải lấp bên dưới (`ground` trong `flight.rs`); hình chỉ được bỏ khi dải thật đã hiện được 60 ms (`SETTLE`), nếu không hình nền lộ ra một khung.
 - Dải lấp là **một màu phẳng**, không phản chiếu: bản phản chiếu chạy sau nội dung đang cuộn nên trông như lag. Màu là màu gặp nhiều nhất ở hàng điểm ảnh
   ngay trên mép (`most` trong `capture.rs`), chỉ đổi khi đã đứng yên 250 ms, hoặc ngay khi cửa sổ khác lên thay (`strip.rs`). Kính của thanh thấy cùng màu đó
-  (`Gpu::extend`), nên cuộn trang không làm thanh vẽ lại; lúc đó nền chỉ được xem 10 lần mỗi giây (`Gpu::slow`).
+  (`Gpu::extend`), nên cuộn trang không làm thanh vẽ lại; lúc đó chỉ hàng điểm ảnh kia được đọc, 10 lần mỗi giây (`Gpu::slow`, `Bar::attend`).
+  Ảnh nền vì vậy cũ đi: tới khi có ảnh mới, kính thấy màu của dải (`Gpu::stale`), không thấy ảnh cũ.
 - Dải nhớ màu của từng cửa sổ (`Strip::known`): chờ chụp được màu mới thì mỗi lần thu nhỏ / mở lại dải nháy màu cũ khoảng 0,2 giây. Trong lúc cửa sổ bay,
   màu nghe được bị bỏ qua (`Bar::hear_tone`), vì hình đang bay cũng nằm trong ảnh chụp. Cửa sổ gặp lần đầu vẫn phải chờ.
 - Ảnh nền chia sẻ chỉ bằng nửa cỡ mỗi chiều (`capture.rs`, và `- 1` ở mip trong `glass.hlsl`): đã so ảnh, kính không khác.
@@ -90,6 +94,7 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Đổi vùng chụp **không** tạo lại duplication (mất ~40 ms): khung nào cũng chứa cả màn hình. Chỉ tạo lại khi 500 ms không có khung mới.
 - `backdrop_changed` chỉ vẽ lại cửa sổ nằm gần chỗ nền vừa đổi (`Shared::changed`). Cửa sổ kính mới phải được thêm vào đó.
 - Chữ được dàn một lần rồi giữ trong `Fonts::done`. Đừng đo thời gian một khung bằng cách chờ GPU xong: nó gồm cả chờ màn hình (5 ms ở 165 Hz); hãy đếm khung.
+- Khay thu gọn chỉ giữ một icon (`tray::kept`), theo ý người dùng: có app xoay icon liên tục (DisplayCAL: 8 hình), mỗi hình làm thanh vẽ lại.
 - Icon từ shell là alpha thường, phải đổi sang premultiplied, nếu không viền bị răng cưa.
 - Shader được biên dịch trong `build.rs`; lúc chạy không nạp `d3dcompiler`.
 
@@ -115,6 +120,9 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Mục `shell:AppsFolder` không nhận thả tệp; `drop.rs` có đường dự phòng qua exe và `ActivateForFile`.
 - Ghim của Start gốc lấy bằng `Export-StartLayout` (PowerShell, ~1 giây) một lần mỗi lần chạy, tới khi người dùng đổi ghim trong bảng: khi đó
   `%APPDATA%\my-taskbar\start-pins.txt` là bản chính. Nhóm ứng dụng của Windows không đọc được: `group` trong `system/start.rs` đoán theo từ khóa.
+- Bảng Start được đọc trước 3 giây sau khi thanh chạy (`TIMER_AHEAD`): đọc lúc mở thì lần đầu phải chờ `Export-StartLayout` rồi mới tới icon.
+- Lệnh chuột phải trong bảng Start hỏi từ `IContextMenu` của chính Windows (`verbs.rs`, ~100 ms, luồng riêng) và cũng do nó thực hiện. Tệp gần đây lấy từ
+  `IApplicationDocumentLists`. Lệnh riêng trong jump list của từng app (như "Cửa sổ ẩn danh") nằm trong tệp không công bố: không có. Với tệp thì không hỏi shell: nó nạp mọi phần mở rộng vào thanh.
 - Icon cho bảng Start xin đúng cỡ, không `BIGGERSIZEOK`: gần 200 icon cỡ 256 px sẽ vượt giới hạn RAM.
 - Phím Win: `system/winkey.rs` nuốt lần nhả phím, gửi Win + phím ảo 0xE8 (đã đăng ký hotkey) rồi mới nhả. Nhờ vậy Start gốc không mở và thanh được quyền
   lấy tiêu điểm; chỉ `PostMessage` thì `SetForegroundWindow` bị từ chối. Khi cửa sổ chạy quyền quản trị ở trước, hook không nhận phím và Start gốc mở.
@@ -124,6 +132,8 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Ghi vào HKCU hoặc AppData từ shell của phiên có thể chỉ vào **bản sao riêng của ứng dụng Claude**. Cần registry thật thì dùng tab Terminal của người dùng.
 - Bật thanh cho người dùng bằng `explorer.exe "<thư mục dự án>\target\release\my-taskbar.exe"`, đừng chạy từ shell.
 - Thanh đang chạy sẽ khóa `target\release\my-taskbar.exe`: tắt nó trước khi build bản release, và **bật lại khi xong**.
+- Màn hình **tắt** thì Windows không dựng khung hình: không có nền, không có dải lấp, bảng nào cũng chờ hết 250 ms. Đừng đo hiệu năng lúc đó
+  (`Get-PnpDevice -Class Monitor -PresentOnly` trống là đang tắt).
 - Chỉ có một bản chạy cùng lúc (mutex); bản thứ hai tự thoát.
 
 ## Xây dựng và kiểm tra
@@ -158,3 +168,5 @@ Chúng tắt thanh đang chạy: nhớ bật lại.
 Số đo gần nhất (22/12/2026, Intel UHD, 165 Hz): RAM riêng 54–84 MB (bảng Start mở: 88 MB, đo 23/12/2026), tính cả DLL dùng chung tới khoảng 124 MB; CPU 0,2–1,2 % một nhân khi nền đứng yên, tới khoảng 15 % khi có
 nội dung chuyển động ngay sau thanh (kính phải vẽ lại);
 chuyển tháng khoảng 165 khung/giây.
+Trên PC (RTX 3060, 59 Hz, 24/12/2026, sau `settle`): đứng yên hay cuộn trang đều dưới 1 % một nhân, RAM riêng 66–67 MB, bảng Start hiện sau 30–80 ms.
+Khi đo: màn hình bật, con trỏ không nằm trên thanh (nhãn hiện ra thì kính phải vẽ theo nền), không ai chạm máy.

@@ -360,7 +360,7 @@ impl View for Start {
     fn click(&mut self, id: u32) -> Outcome {
         let to = match id {
             USER => return Outcome::Do(Action::Open("ms-settings:yourinfo".into())),
-            POWER => return Outcome::Do(Action::PowerMenu),
+            POWER => return Outcome::Ask(Action::PowerMenu),
             _ => self.pieces.get(id as usize).and_then(|p| p.to.clone()),
         };
         match to {
@@ -378,9 +378,8 @@ impl View for Start {
 
     fn menu(&self, id: u32) -> Option<Action> {
         let Some(To::Open(e)) = self.pieces.get(id as usize)?.to.clone() else { return None };
-        // Files cannot be pinned.
-        let pinned = self.lists.pins.as_ref()?.contains(&e.launch);
-        self.lists.all.iter().any(|a| a.launch == e.launch).then(|| Action::StartMenu { launch: e.launch.clone(), pinned })
+        let app = self.lists.all.iter().any(|a| a.launch == e.launch);
+        Some(if app { Action::AppMenu(e.launch.clone()) } else { Action::FileMenu(e.launch.clone()) })
     }
 
     fn typed(&mut self, c: char) -> bool {

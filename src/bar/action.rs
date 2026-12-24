@@ -21,10 +21,19 @@ pub enum Action {
     Press(&'static [VIRTUAL_KEY]),
     /// A Settings page or anything else the shell can open.
     Open(String),
+    /// A program or file, and what to pass to it.
+    OpenWith(String, String),
+    /// These open next to the Start panel, which stays.
     PowerMenu,
-    /// What can be done with an entry of the Start panel.
-    StartMenu { launch: String, pinned: bool },
+    AppMenu(String),
+    FileMenu(String),
     ToggleStartPin(String),
+    /// Before all other pins.
+    StartPinFirst(String),
+    /// An app of the Start panel on the bar: name, what the shell opens, program.
+    ToggleBarPin(String, String, String),
+    /// An app of the Start panel, and what the shell is to do with it.
+    Verb(String, String),
     Lock,
     Sleep,
     /// What to ask of shutdown.exe.

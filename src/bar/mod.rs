@@ -33,10 +33,10 @@ use windows::core::*;
 
 use crate::panel::calendar::Calendar;
 use crate::panel::control::Control;
-use crate::panel::menu::{self, Item, Menu};
+use crate::panel::menu::{Item, Menu};
 use crate::panel::start::{self, Start};
 use crate::panel::toasts::Toasts;
-use crate::panel::{Panel, View};
+use crate::panel::{Panel, Place, View};
 use crate::render::capture::{WM_BACKDROP, union};
 use crate::render::gpu::{Glass, Gpu, Surface};
 use crate::render::ui::{Fonts, Ui, light_theme};
@@ -47,7 +47,8 @@ use crate::system::screenshot::{self, WM_SHOT};
 use crate::system::start::{self as entries, WM_ENTRIES};
 use crate::system::toasts::{self, WM_TOASTS};
 use crate::system::tray::{self, WM_TRAY, explorer_tray};
-use crate::system::{autostart, open, press, taskbar, warn, winkey};
+use crate::system::verbs::{self, Options, WM_VERBS};
+use crate::system::{autostart, open, open_with, press, taskbar, warn, winkey};
 use crate::update::WM_UPDATE;
 use crate::window::{self, Event};
 use action::Action;
@@ -61,6 +62,10 @@ const TIMER_COVER: usize = 3;
 const TIMER_SPRING: usize = 4;
 const TIMER_SHOT: usize = 5;
 const TIMER_TONE: usize = 6;
+/// Read what the Start panel shows before it is first opened.
+const TIMER_AHEAD: usize = 7;
+/// The shell takes too long to say what can be done with an app.
+const TIMER_VERBS: usize = 8;
 /// Above the strip the bar's glass sees its colour already this far up, dip: what scrolls there must not flicker in the
 /// bar's upper rim. Tooltips are higher.
 const CALM: f32 = 20.0;
@@ -71,11 +76,16 @@ const CONTROL: u32 = 2;
 const MENU: u32 = 3;
 const TOASTS: u32 = 4;
 const START: u32 = 5;
+const POPUP: u32 = 6;
 
 pub struct Bar {
     view: HWND,
     input: HWND,
     panel: Panel,
+    /// A menu next to the Start panel. It never takes the focus: keys go to the panel, and from there to it.
+    popup: Panel,
+    /// The app a menu was asked for, and where, until the shell has answered.
+    asked: Option<(String, POINT)>,
     /// Notifications.
     banner: Panel,
     strip: Strip,
@@ -99,7 +109,7 @@ pub struct Bar {
     flashing: HashSet<isize>,
     /// Tray icons on the bar now, with their bitmap once drawn.
     tray: Vec<(tray::Icon, Option<ID2D1Bitmap>)>,
-    /// Some tray icons are in the overflow / the overflow is open.
+    /// There are more tray icons than the one that always shows / they show too.
     overflow: bool,
     expanded: bool,
     double: bool,
@@ -146,12 +156,13 @@ impl Bar {
             let input = window::create(WS_EX_NOACTIVATE | WS_EX_LAYERED)?;
             let panel = Panel::new(false)?;
             let banner = Panel::new(true)?;
+            let popup = Panel::new(true)?;
             let strip = Strip::new()?;
             SetLayeredWindowAttributes(input, COLORREF(0), 1, LWA_ALPHA)?;
             // The glass must see what is behind the bar, not the bar itself. Before Windows 10 2004 that is not
             // possible, and one picture has to do.
             if !still {
-                still = !screenshot::exclude(input, &[view, input, panel.hwnd, banner.hwnd, strip.hwnd]);
+                still = !screenshot::exclude(input, &[view, input, panel.hwnd, popup.hwnd, banner.hwnd, strip.hwnd]);
             }
             let _ = RegisterShellHookWindow(input);
             let _ = drop::accept(input);
@@ -161,6 +172,8 @@ impl Bar {
                 view,
                 input,
                 panel,
+                popup,
+                asked: None,
                 banner,
                 strip,
                 flights: Flights::new(view, input)?,
@@ -230,7 +243,7 @@ impl Bar {
 
     /// Is there anything to draw?
     pub fn busy(&self) -> bool {
-        self.dirty || self.strip_dirty || self.animating() || [&self.panel, &self.banner].iter().any(|p| p.dirty && p.visible())
+        self.dirty || self.strip_dirty || self.animating() || [&self.panel, &self.popup, &self.banner].iter().any(|p| p.dirty && p.visible())
     }
 
     fn animating(&self) -> bool {
@@ -254,8 +267,11 @@ impl Bar {
 
     fn tray_changed(&mut self) {
         let mut all = tray::icons();
-        let overflow = all.iter().any(|i| !i.promoted);
-        all.retain(|i| i.promoted || self.expanded);
+        let kept = tray::kept(&all);
+        let overflow = all.len() > kept.is_some() as usize;
+        if !self.expanded {
+            all = kept.map(|k| all.swap_remove(k)).into_iter().collect();
+        }
         let mut old = std::mem::take(&mut self.tray);
         let before = (old.len(), self.overflow);
         let mut redraw = false;
@@ -284,6 +300,7 @@ impl Bar {
             self.monitor = info.rcMonitor;
             self.drop_bitmaps(); // they belong to the old device
             self.panel.close();
+            self.popup.close();
             self.banner.close();
             self.strip.hide();
             self.flights.clear().into_iter().for_each(raise);
@@ -319,6 +336,7 @@ impl Bar {
         if s != self.s {
             self.s = s;
             self.fonts = None;
+            unsafe { SetTimer(Some(self.input), TIMER_AHEAD, 3000, None) };
             self.apps.iter_mut().for_each(|a| a.icon = Icon::Unknown);
         }
         (self.base, self.width) = self.slots(s);
@@ -337,13 +355,18 @@ impl Bar {
         let win = RECT { left: x, top: bottom - h, right: x + w, bottom };
         self.left = (w as f32 - self.width) / 2.0;
         if win != self.win {
+            // The Start panel is in the middle of the screen, however wide the bar.
+            let stays = self.panel.owner() == Some(START) && win.top == self.win.top;
             self.win = win;
             let _ = unsafe { SetWindowPos(self.view, Some(HWND_TOPMOST), win.left, win.top, w, h, SWP_NOACTIVATE) };
             // The glass sees the pill at its widest and the tooltips, plus how far the rims bend light.
             let edge = (SIDE * s * 0.4) as i32;
             // One picture for good: tall enough for the panels too.
             self.seen = if self.still { RECT { top: (bottom - (800.0 * s) as i32).max(m.top), bottom, ..m } } else { clip(RECT { left: win.left + edge, right: win.right - edge, ..win }, m) };
-            self.panel.close(); // it was placed for the old layout
+            if !stays {
+                self.panel.close(); // it was placed for the old layout
+                self.popup.close();
+            }
         }
         self.place_input();
         self.cover();
@@ -355,7 +378,7 @@ impl Bar {
     fn look(&self) {
         let Some(gpu) = &self.gpu else { return };
         let mut r = self.seen;
-        for p in [&self.panel, &self.banner] {
+        for p in [&self.panel, &self.popup, &self.banner] {
             if p.owner().is_some() {
                 r = union(r, clip(p.rect(), self.monitor));
             }
@@ -562,20 +585,75 @@ impl Bar {
     }
 
     fn open_start(&mut self) {
-        entries::refresh(self.input, (start::ICON * self.s).ceil() as i32);
+        entries::refresh(self.input, self.start_px());
         self.open_at(self.middle(), true, Box::new(Start::new()), START);
+    }
+
+    /// Size of the icons in the Start panel.
+    fn start_px(&self) -> i32 {
+        (start::ICON * self.s).ceil() as i32
     }
 
     fn middle(&self) -> i32 {
         (self.monitor.left + self.monitor.right) / 2
     }
 
-    /// A menu in place of the Start panel, near the mouse but within where the panel was.
-    fn open_start_menu(&mut self, menu: Menu) {
-        let mut p = POINT::default();
-        let _ = unsafe { GetCursorPos(&mut p) };
-        let reach = ((start::W - menu::W) / 2.0 * self.s) as i32;
-        self.open_at(p.x.clamp(self.middle() - reach, self.middle() + reach), true, Box::new(menu), MENU);
+    /// A menu next to the Start panel, for what was just pressed there.
+    fn open_popup(&mut self, menu: Menu, at: POINT) {
+        let Some(gpu) = self.gpu.as_ref().filter(|_| self.panel.owner() == Some(START)) else { return };
+        // Not out over the sides of the panel.
+        let area = RECT { top: self.monitor.top, bottom: self.win.top + (ABOVE * self.s) as i32, ..self.panel.glass() };
+        self.panel.hold(true);
+        if self.popup.open(Box::new(menu), POPUP, gpu, area, Place::Corner(at), self.s).is_err() {
+            return self.close_popup();
+        }
+        self.look();
+        // Mostly over the panel, whose surroundings are known already: then it shows at once.
+        self.reveal_panel(false);
+    }
+
+    fn close_popup(&mut self) {
+        self.asked = None;
+        self.popup.close();
+        self.panel.hold(false);
+    }
+
+    /// Open the menu that was asked for, with what the shell says about the app.
+    fn open_app_menu(&mut self, o: Options) {
+        let _ = unsafe { KillTimer(Some(self.input), TIMER_VERBS) };
+        let Some((launch, at)) = self.asked.take() else { return };
+        let lists = entries::lists();
+        let Some(e) = lists.all.iter().find(|e| e.launch == launch) else { return self.close_popup() };
+        let mut rows: Vec<_> = o.recent.into_iter().map(|(name, path)| {
+            let what = if o.exe.is_empty() { Action::Open(path) } else { Action::OpenWith(o.exe.clone(), format!("\"{path}\"")) };
+            Item::Row("\u{E8A5}", name, what)
+        }).collect();
+        if !rows.is_empty() {
+            rows.push(Item::Line);
+        }
+        rows.push(Item::Row("\u{E8A7}", "Mở".into(), Action::Open(launch.clone())));
+        let (last, others): (Vec<_>, Vec<_>) = o.verbs.iter().partition(|v| v.0 == "uninstall");
+        let row = |(verb, text): &(String, String)| verbs::label(verb, text).map(|(glyph, text)| Item::Row(glyph, text, Action::Verb(launch.clone(), verb.clone())));
+        rows.extend(others.into_iter().filter_map(row));
+        rows.push(Item::Line);
+        // Not known yet at the very first: then there is nothing to change either.
+        if let Some(pins) = &lists.pins {
+            let place = pins.iter().position(|p| *p == launch);
+            let (glyph, text) = if place.is_some() { ("\u{E77A}", "Bỏ ghim khỏi Start") } else { ("\u{E718}", "Ghim vào Start") };
+            rows.push(Item::Row(glyph, text.into(), Action::ToggleStartPin(launch.clone())));
+            if place.is_some_and(|i| i > 0) {
+                rows.push(Item::Row("\u{E74A}", "Chuyển lên đầu".into(), Action::StartPinFirst(launch.clone())));
+            }
+        }
+        let id = apps::pin_of(&e.name, &launch, &o.exe).id;
+        let on_bar = self.apps.iter().any(|a| a.pinned && a.id.same(&id));
+        let (glyph, text) = if on_bar { ("\u{E77A}", "Bỏ ghim khỏi thanh") } else { ("\u{E718}", "Ghim vào thanh") };
+        rows.push(Item::Row(glyph, text.into(), Action::ToggleBarPin(e.name.clone(), launch.clone(), o.exe.clone())));
+        if !last.is_empty() {
+            rows.push(Item::Line);
+            rows.extend(last.into_iter().filter_map(row));
+        }
+        self.open_popup(Menu(rows), at);
     }
 
     /// Open a panel above whatever is under the mouse.
@@ -593,7 +671,7 @@ impl Bar {
         let Some(gpu) = &self.gpu else { return };
         let up = if icons { ICON * GROW } else { 0.0 };
         let at = (x, self.win.top + ((ABOVE - up) * self.s) as i32);
-        match self.panel.open(view, owner, gpu, self.monitor, at, self.s) {
+        match self.panel.open(view, owner, gpu, self.monitor, Place::Above(at.0, at.1), self.s) {
             Ok(()) => {
                 self.look();
                 if self.still {
@@ -627,7 +705,7 @@ impl Bar {
             .collect();
         let view = Toasts::new(all, &self.dw, &self.panel_fonts);
         let at = (self.monitor.right, self.win.bottom - ((BAR + MARGIN) * self.s) as i32);
-        if self.banner.open(Box::new(view), TOASTS, gpu, self.monitor, at, self.s).is_err() {
+        if self.banner.open(Box::new(view), TOASTS, gpu, self.monitor, Place::Above(at.0, at.1), self.s).is_err() {
             self.banner.close();
         }
         self.look();
@@ -644,10 +722,25 @@ impl Bar {
         // On the strip the bar has a colour behind it, and only a tooltip reaches above.
         self.dirty |= near(self.win) && (self.strip.tone.is_none() || self.tip.is_some());
         let Some(gpu) = &self.gpu else { return };
-        for p in [&mut self.panel, &mut self.banner] {
+        for p in [&mut self.panel, &mut self.popup, &mut self.banner] {
             let behind = clip(p.rect(), self.monitor);
             p.backdrop(gpu, &self.panel_fonts, self.light, &behind, near(p.rect()));
         }
+    }
+
+    /// Tell the capture whether anybody looks at its picture, and the glass what the strip hides from it.
+    fn attend(&self) {
+        let Some(gpu) = &self.gpu else { return };
+        let open = self.panel.owner().is_some() || self.banner.owner().is_some();
+        let ground = self.strip.rect.zip(self.strip.tone);
+        gpu.slow(!self.still && ground.is_some() && !open && self.tip.is_none() && !self.flights.active() && gpu.covers(&self.seen));
+        // A tooltip, or the desktop after the last large window, comes before its picture: until then the glass sees the
+        // colour, not what was there once.
+        if gpu.stale() && !open {
+            return gpu.extend(Some((self.monitor.top, self.strip.tone.unwrap_or(self.flights.tone))));
+        }
+        let up = if open { 0 } else { (CALM * self.s) as i32 };
+        gpu.extend(ground.map(|(r, tone)| (r.top - up, tone)));
     }
 
     /// Pass the colour above the strip on to it.
@@ -669,7 +762,7 @@ impl Bar {
     /// `waited`: show it whether or not its backdrop has arrived.
     fn reveal_panel(&mut self, waited: bool) {
         let Some(gpu) = &self.gpu else { return };
-        for p in [&mut self.panel, &mut self.banner] {
+        for p in [&mut self.panel, &mut self.popup, &mut self.banner] {
             let behind = clip(p.rect(), self.monitor);
             p.backdrop(gpu, &self.panel_fonts, self.light, &behind, true);
             if waited {
@@ -688,6 +781,7 @@ impl Bar {
 
     /// Give the focus back to the app it was taken from, and look only behind the bar again.
     fn panel_closed(&mut self, had_focus: bool) {
+        self.close_popup();
         if had_focus {
             let _ = unsafe { SetForegroundWindow(self.foreground) };
         }
@@ -776,18 +870,38 @@ impl Bar {
             }
             Action::Press(keys) => press(keys),
             Action::Open(target) => open(&target),
-            Action::PowerMenu => self.open_start_menu(power_menu()),
-            Action::StartMenu { launch, pinned } => {
-                let (glyph, text) = if pinned { ("\u{E77A}", "Bỏ ghim khỏi Start") } else { ("\u{E718}", "Ghim vào Start") };
-                let rows = vec![Item::Row("\u{E8A7}", "Mở".into(), Action::Open(launch.clone())), Item::Row(glyph, text.into(), Action::ToggleStartPin(launch))];
-                self.open_start_menu(Menu(rows));
+            Action::OpenWith(target, arguments) => open_with(&target, &arguments),
+            Action::PowerMenu => {
+                if let Some(at) = self.panel.spot() {
+                    self.open_popup(power_menu(), at);
+                }
             }
-            Action::ToggleStartPin(launch) => {
-                if let Err(e) = entries::toggle_pin(&launch) {
+            Action::AppMenu(launch) => {
+                self.panel.hold(true);
+                self.asked = Some((launch.clone(), cursor()));
+                verbs::ask(self.input, launch);
+                unsafe { SetTimer(Some(self.input), TIMER_VERBS, 700, None) };
+            }
+            Action::FileMenu(path) => {
+                let folder = Action::OpenWith("explorer.exe".into(), format!("/select,\"{path}\""));
+                let rows = vec![Item::Row("\u{E8A7}", "Mở".into(), Action::Open(path)), Item::Row("\u{E838}", "Mở vị trí tệp".into(), folder)];
+                self.open_popup(Menu(rows), cursor());
+            }
+            Action::ToggleStartPin(launch) => self.pins_changed(entries::toggle_pin(&launch)),
+            Action::StartPinFirst(launch) => self.pins_changed(entries::pin_first(&launch)),
+            Action::ToggleBarPin(name, launch, exe) => {
+                let new = apps::pin_of(&name, &launch, &exe);
+                match self.apps.iter_mut().find(|a| a.id.same(&new.id)) {
+                    Some(a) => a.pinned ^= true,
+                    None => self.apps.push(new),
+                }
+                if let Err(e) = apps::save_pins(&self.apps) {
                     warn(format!("Không lưu được danh sách ghim: {e}"));
                 }
-                self.open_start();
+                self.refresh();
+                self.layout();
             }
+            Action::Verb(launch, verb) => verbs::run(launch, verb),
             Action::Lock => {
                 if let Err(e) = unsafe { LockWorkStation() } {
                     warn(format!("Không khóa được máy: {e}"));
@@ -803,7 +917,17 @@ impl Bar {
         }
     }
 
+    fn pins_changed(&mut self, saved: std::io::Result<()>) {
+        if let Err(e) = saved {
+            warn(format!("Không lưu được danh sách ghim: {e}"));
+        }
+        self.panel.refresh();
+    }
+
     pub fn handle(&mut self, e: Event) {
+        if e.hwnd == self.popup.hwnd {
+            return self.handle_popup(&e);
+        }
         if e.hwnd == self.panel.hwnd {
             return self.handle_panel(&e);
         }
@@ -820,6 +944,7 @@ impl Bar {
                     self.backdrop_changed(changed);
                 }
                 self.hear_tone();
+                self.attend();
                 // A window maximized or moved away changes the picture, and nothing else tells.
                 if !std::mem::replace(&mut self.cover_due, true) {
                     unsafe { SetTimer(Some(self.input), TIMER_COVER, 120, None) };
@@ -861,6 +986,21 @@ impl Bar {
                 self.dirty = true;
             }
             WM_ENTRIES => self.panel.refresh(),
+            WM_VERBS => {
+                // Not the answer to an earlier question.
+                if let Some(o) = verbs::answer().filter(|o| self.asked.as_ref().is_some_and(|a| a.0 == o.launch)) {
+                    self.open_app_menu(o);
+                }
+            }
+            WM_TIMER if e.w.0 == TIMER_VERBS => self.open_app_menu(Options::default()),
+            WM_TIMER if e.w.0 == TIMER_AHEAD => {
+                let _ = unsafe { KillTimer(Some(self.input), TIMER_AHEAD) };
+                entries::refresh(self.input, self.start_px());
+                // Right after signing in Explorer may not answer yet.
+                if entries::lists().all.is_empty() {
+                    unsafe { SetTimer(Some(self.input), TIMER_AHEAD, 15_000, None) };
+                }
+            }
             WM_UPDATE => (self.dirty, self.panel.dirty) = (true, true),
             WM_LBUTTONDBLCLK => self.double = true,
             WM_MOUSEMOVE => self.mouse_move(&e),
@@ -880,6 +1020,7 @@ impl Bar {
             }
             WM_TIMER | WM_POWERBROADCAST => {
                 arm_minute(self.input);
+                self.cover(); // in case nothing told
                 (self.dirty, self.panel.dirty) = (true, true);
             }
             WM_SETTINGCHANGE => {
@@ -916,12 +1057,42 @@ impl Bar {
             WM_CLOSE => return self.close_panel(),
             _ => {}
         }
+        if self.popup.owner().is_some() || self.asked.is_some() {
+            match e.msg {
+                WM_KEYDOWN if self.popup.owner().is_some() => return self.handle_popup(e),
+                WM_CHAR if self.popup.owner().is_some() && e.w.0 == b' ' as usize => return self.handle_popup(e),
+                // Next to the menu: that closes it, and only the right button and typing go on to the panel.
+                WM_LBUTTONUP => return self.close_popup(),
+                WM_KEYDOWN | WM_CHAR | WM_RBUTTONUP | WM_MOUSEWHEEL => self.close_popup(),
+                _ => {}
+            }
+        }
         let front = unsafe { GetForegroundWindow() } == self.panel.hwnd;
         let action = self.panel.handle(e);
         if self.panel.owner().is_none() {
             self.panel_closed(front);
         }
         if let Some(a) = action {
+            self.act(a);
+        }
+    }
+
+    fn handle_popup(&mut self, e: &Event) {
+        if self.popup.owner().is_none() {
+            return;
+        }
+        if e.msg == WM_TIMER {
+            return self.reveal_panel(true);
+        }
+        let action = self.popup.handle(e);
+        if self.popup.owner().is_none() {
+            self.close_popup();
+        }
+        if let Some(a) = action {
+            // The Start panel shows what became of its pins.
+            if !matches!(a, Action::ToggleStartPin(_) | Action::StartPinFirst(_) | Action::ToggleBarPin(..)) {
+                self.close_panel();
+            }
             self.act(a);
         }
     }
@@ -941,14 +1112,8 @@ impl Bar {
             self.strip.step();
             (self.dirty, self.strip_dirty) = (true, true);
         }
-        if let Some(gpu) = &self.gpu {
-            let open = self.panel.owner().is_some() || self.banner.owner().is_some();
-            let ground = self.strip.rect.zip(self.strip.tone);
-            let up = if open { 0 } else { (CALM * self.s) as i32 };
-            gpu.extend(ground.map(|(r, tone)| (r.top - up, tone)));
-            gpu.slow(ground.is_some() && !open && self.tip.is_none() && !self.flights.active());
-            self.flights.tone = self.strip.tone.unwrap_or(self.flights.tone);
-        }
+        self.attend();
+        self.flights.tone = self.strip.tone.unwrap_or(self.flights.tone);
         if self.flights.active()
             && let Some(gpu) = &self.gpu
         {
@@ -977,11 +1142,11 @@ impl Bar {
                 return self.lost(e);
             }
         }
-        if self.banner.dirty && self.banner.visible() {
-            let Some(gpu) = &self.gpu else { return };
-            if let Err(e) = self.banner.paint(gpu, &self.panel_fonts, self.light) {
-                self.lost(e);
-            }
+        let Some(gpu) = &self.gpu else { return };
+        let others = [&mut self.popup, &mut self.banner].into_iter().filter(|p| p.dirty && p.visible());
+        let done: Result<()> = others.map(|p| p.paint(gpu, &self.panel_fonts, self.light)).collect();
+        if let Err(e) = done {
+            self.lost(e);
         }
     }
 
@@ -989,6 +1154,7 @@ impl Bar {
     fn lost(&mut self, e: Error) {
         eprintln!("render: {e}");
         self.panel.close();
+        self.popup.close();
         self.banner.close();
         self.strip.hide();
         self.flights.clear().into_iter().for_each(raise);
@@ -1064,6 +1230,12 @@ impl Bar {
             self.lost(e);
         }
     }
+}
+
+fn cursor() -> POINT {
+    let mut p = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut p) };
+    p
 }
 
 fn app_menu(a: &App) -> Menu {

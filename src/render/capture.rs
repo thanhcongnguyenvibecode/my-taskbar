@@ -6,12 +6,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::*;
 
@@ -24,6 +25,9 @@ pub const WM_BACKDROP: u32 = WM_APP + 1;
 const FRAME: Duration = Duration::from_millis(16);
 /// The same while nothing on screen shows the picture, see `Wanted::slow`.
 const SLOW: Duration = Duration::from_millis(100);
+/// And while things move elsewhere on the screen only, for `CALM` already.
+const ELSEWHERE: Duration = Duration::from_millis(50);
+const CALM: Duration = Duration::from_secs(1);
 /// Mip level read back to tell whether the backdrop really changed: 1/64 of the pixels, a few KB.
 const SIG_MIP: u32 = 3;
 /// How far above their lower edge windows are asked for their colour: clear of their border line.
@@ -47,7 +51,7 @@ pub struct Wanted {
     pub rect: RECT,
     /// Screen row at which large windows end: their colour just above it goes to `Shared::tone`.
     pub edge: Option<i32>,
-    /// Only watch out for changes: nobody would see every frame.
+    /// Nothing shows the picture: leave it as it is, and look at `edge` only, now and then.
     pub slow: bool,
     pub paused: bool,
     pub stop: bool,
@@ -75,6 +79,8 @@ pub struct Capture {
     pub shared: Arc<Shared>,
     pub notify: isize,
     pub still: bool,
+    /// An event for `settle`, closed by `run`.
+    pub ready: isize,
 }
 
 impl Capture {
@@ -88,8 +94,9 @@ impl Capture {
         let mut edge = None;
         let mut row = None;
         let mut done = false; // the one picture of `still` is taken: from then on only the edge matters
+        let mut slow = false;
+        let mut moved = Instant::now(); // when the picture last changed
         loop {
-            let slow;
             {
                 let mut w = self.shared.wanted.lock().unwrap();
                 while !w.stop && (w.paused || w.rect == RECT::default() || done && w.edge.is_none()) {
@@ -97,10 +104,11 @@ impl Capture {
                     w = self.shared.wake.wait(w).unwrap();
                 }
                 if w.stop {
+                    let _ = unsafe { CloseHandle(HANDLE(self.ready as _)) };
                     return;
                 }
                 let again = std::mem::take(&mut w.again);
-                (rect, edge, fresh) = (w.rect, w.edge, fresh && w.rect == rect && w.edge == edge && !again);
+                (rect, edge, fresh) = (w.rect, w.edge, fresh && w.rect == rect && w.edge == edge && !again && (w.slow || !slow));
                 slow = w.slow;
             }
             let Some(d) = &dup else {
@@ -140,10 +148,12 @@ impl Capture {
             // Something else may have been asked for while waiting. Every frame holds the whole screen, so this one will do.
             {
                 let w = self.shared.wanted.lock().unwrap();
-                (rect, edge, fresh) = (w.rect, w.edge, fresh && w.rect == rect && w.edge == edge);
+                (rect, edge, fresh) = (w.rect, w.edge, fresh && w.rect == rect && w.edge == edge && (w.slow || !slow));
+                slow = w.slow;
             }
             let line = edge.map_or(RECT::default(), |y| RECT { left: 0, top: y - ABOVE_EDGE, right: i32::MAX, bottom: y - ABOVE_EDGE + 1 });
-            let areas = [if done { line } else { rect }, line];
+            let blind = done || slow;
+            let areas = [if blind { line } else { rect }, line];
             // The first frame of a duplication can be an empty one, with no present time.
             if info.LastPresentTime != 0 && !screenshot::seen() && (!fresh || touches(d, &info, &mut meta, &areas)) {
                 let Some(frame) = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok()) else { continue };
@@ -152,7 +162,7 @@ impl Capture {
                 {
                     self.post();
                 }
-                if done {
+                if blind {
                     fresh = true;
                 } else
                 // Our own Present marks the bar's area dirty too, even though the bar is not in the picture:
@@ -162,6 +172,7 @@ impl Capture {
                     sig = new;
                     fresh = true;
                     if let Some(r) = changed {
+                        moved = Instant::now();
                         self.publish(bg, r);
                     }
                     done = self.still;
@@ -169,7 +180,12 @@ impl Capture {
             }
             // A new wish cuts the pause short.
             let w = self.shared.wanted.lock().unwrap();
-            drop(self.shared.wake.wait_timeout_while(w, if slow { SLOW } else { FRAME }, |w| w.rect == rect && w.edge == edge && w.slow == slow && !w.paused && !w.stop));
+            let pause = match slow {
+                true => SLOW,
+                false if moved.elapsed() > CALM => ELSEWHERE,
+                false => FRAME,
+            };
+            drop(self.shared.wake.wait_timeout_while(w, pause, |w| w.rect == rect && w.edge == edge && w.slow == slow && !w.paused && !w.stop));
         }
     }
 
@@ -190,6 +206,17 @@ impl Capture {
     fn post(&self) {
         if !self.shared.posted.swap(true, SeqCst) {
             let _ = unsafe { PostMessageW(Some(HWND(self.notify as _)), WM_BACKDROP, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    /// Sleep until the GPU has done what it was told. `Map` waits for that too, but some drivers do so by spinning: on an
+    /// RTX 3060 6 ms of a whole core for every frame.
+    fn settle(&self) {
+        unsafe {
+            let ready = HANDLE(self.ready as _);
+            if self.dev.cast::<IDXGIDevice2>().is_ok_and(|d| d.EnqueueSetEvent(ready).is_ok()) {
+                WaitForSingleObject(ready, 100);
+            }
         }
     }
 
@@ -215,6 +242,7 @@ impl Capture {
             let Some(row) = row else { return Err(E_FAIL.into()) };
             self.ctx.CopySubresourceRegion(&*row, 0, 0, 0, 0, src, 0, Some(&D3D11_BOX { left: 0, top: at, right: width, bottom: at + 1, front: 0, back: 1 }));
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            self.settle();
             self.ctx.Map(&*row, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
             let tone = most(std::slice::from_raw_parts(map.pData as *const u8, width as usize * 4));
             self.ctx.Unmap(&*row, 0);
@@ -267,7 +295,8 @@ impl Capture {
             self.ctx.CopySubresourceRegion(&bg.tex, 0, 0, 0, 0, &bg.mips, 1, None);
             self.ctx.CopySubresourceRegion(&bg.sig, 0, 0, 0, 0, &bg.mips, SIG_MIP, None);
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-            // Waits for the GPU, so `tex` is complete too before anyone is told about it.
+            self.settle();
+            // Only once the GPU is done, so `tex` is complete too before anyone is told about it.
             self.ctx.Map(&bg.sig, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
             let (w, h) = (((rect.right - rect.left) >> SIG_MIP).max(1) as usize, ((rect.bottom - rect.top) >> SIG_MIP).max(1) as usize);
             let sig = (0..h).flat_map(|y| std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w * 4)).copied().collect();

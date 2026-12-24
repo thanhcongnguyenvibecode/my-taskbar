@@ -15,6 +15,7 @@ use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Threading::CreateEventW;
 use windows::core::*;
 
 use super::capture::{Bg, Capture, Shared};
@@ -51,6 +52,8 @@ pub struct Gpu {
     backdrop: RefCell<Option<Backdrop>>,
     /// Screen y from which the picture is one colour, see `extend`.
     fold: Cell<Fold>,
+    /// Version of the picture left behind by `slow`.
+    stale: Cell<Option<u64>>,
 }
 
 type Fold = Option<(i32, [f32; 3])>;
@@ -186,10 +189,10 @@ impl Gpu {
             let brush = d2d.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
 
             let shared = Arc::new(Shared::default());
-            let cap = Capture { dev: cap_dev.unwrap(), ctx: cap_ctx.unwrap(), output, shared: shared.clone(), notify: notify.0 as isize, still };
+            let cap = Capture { dev: cap_dev.unwrap(), ctx: cap_ctx.unwrap(), output, shared: shared.clone(), notify: notify.0 as isize, still, ready: CreateEventW(None, false, false, None)?.0 as isize };
             std::thread::spawn(move || cap.run());
 
-            Ok(Gpu { d2d, brush, dev, ctx, factory, dcomp, vs: vs.unwrap(), ps: ps.unwrap(), genie: genie.unwrap(), cb: cb.unwrap(), sampler: sampler.unwrap(), fine: fine.unwrap(), blend: blend.unwrap(), shared, backdrop: RefCell::new(None), fold: Cell::new(None) })
+            Ok(Gpu { d2d, brush, dev, ctx, factory, dcomp, vs: vs.unwrap(), ps: ps.unwrap(), genie: genie.unwrap(), cb: cb.unwrap(), sampler: sampler.unwrap(), fine: fine.unwrap(), blend: blend.unwrap(), shared, backdrop: RefCell::new(None), fold: Cell::new(None), stale: Cell::new(None) })
         }
     }
 
@@ -266,12 +269,22 @@ impl Gpu {
         self.shared.wake.notify_all();
     }
 
-    /// Nothing shows the picture for now: look only now and then.
+    /// Nothing shows the picture for now: do not keep it up to date.
     pub fn slow(&self, slow: bool) {
         let mut w = self.shared.wanted.lock().unwrap();
         if std::mem::replace(&mut w.slow, slow) != slow {
+            self.stale.set(self.version());
             self.shared.wake.notify_all();
         }
+    }
+
+    fn version(&self) -> Option<u64> {
+        self.shared.bg.lock().unwrap().as_ref().map(|b| b.version)
+    }
+
+    /// Is the picture still the old one after `slow`?
+    pub fn stale(&self) -> bool {
+        self.stale.get().is_some() && self.stale.get() == self.version()
     }
 
     /// The colour windows have just above the row given to `watch`, RGB.

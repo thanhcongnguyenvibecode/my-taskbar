@@ -1,5 +1,6 @@
 //! What the Start panel lists: the apps in Windows' own Start menu with their icons, which of them are pinned, what was
-//! used lately, and the user. Read on a thread at each opening and kept, so that the panel has something to show at once.
+//! used lately, and the user. Read on a thread soon after the bar starts and again at each opening, and kept, so that the
+//! panel has everything to show at once.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -155,12 +156,25 @@ fn pins_file() -> PathBuf {
 }
 
 pub fn toggle_pin(launch: &str) -> std::io::Result<()> {
-    let mut known = KNOWN.lock().unwrap();
-    let Some(pins) = &mut known.pins else { return Ok(()) };
-    match pins.iter().position(|p| p == launch) {
+    change_pins(|pins| match pins.iter().position(|p| p == launch) {
         Some(i) => drop(pins.remove(i)),
         None => pins.push(launch.into()),
-    }
+    })
+}
+
+/// Move a pin before all others.
+pub fn pin_first(launch: &str) -> std::io::Result<()> {
+    change_pins(|pins| {
+        if let Some(i) = pins.iter().position(|p| p == launch) {
+            pins[..=i].rotate_right(1);
+        }
+    })
+}
+
+fn change_pins(how: impl FnOnce(&mut Vec<String>)) -> std::io::Result<()> {
+    let mut known = KNOWN.lock().unwrap();
+    let Some(pins) = &mut known.pins else { return Ok(()) };
+    how(pins);
     std::fs::create_dir_all(pins_file().parent().unwrap())?;
     std::fs::write(pins_file(), pins.join("\n"))
 }
