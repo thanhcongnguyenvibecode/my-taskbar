@@ -952,7 +952,8 @@ impl Bar {
         if self.flights.active()
             && let Some(gpu) = &self.gpu
         {
-            self.flights.step(gpu, self.strip.ready()).into_iter().for_each(raise);
+            let sky = self.flights.sky;
+            self.flights.step(gpu, self.strip.ready()).into_iter().for_each(|h| raise_behind(h, sky));
             if !self.flights.active() {
                 self.strip.uncovered();
                 self.hear_tone();
@@ -1113,6 +1114,11 @@ fn bar_menu() -> Menu {
 }
 
 fn raise(h: HWND) {
+    raise_behind(h, HWND_TOPMOST);
+}
+
+/// `front`: a topmost window that is to stay in front of it, even for a moment.
+fn raise_behind(h: HWND, front: HWND) {
     unsafe {
         if IsIconic(h).as_bool() {
             let _ = ShowWindowAsync(h, SW_RESTORE);
@@ -1120,7 +1126,7 @@ fn raise(h: HWND) {
         if !SetForegroundWindow(h).as_bool() || GetForegroundWindow() != h {
             // Not allowed to give it the focus, as in the middle of a drag from another app: at least show it.
             let topmost = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
-            for after in [HWND_TOPMOST, HWND_NOTOPMOST].into_iter().take(if topmost { 1 } else { 2 }) {
+            for after in [front, HWND_NOTOPMOST].into_iter().take(if topmost { 1 } else { 2 }) {
                 let _ = SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             }
         }

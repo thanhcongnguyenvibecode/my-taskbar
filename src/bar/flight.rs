@@ -29,12 +29,18 @@ pub const WM_PRESSED: u32 = WM_APP + 7;
 
 /// Seconds from window to icon.
 const TIME: f32 = 0.42;
-/// How long the picture of a restored window stays, for the window itself to come up below it.
-const HOLD: f32 = 0.08;
+/// On the way up the picture is in its place at this `t`; what is left is for the window to take over.
+const THERE: f32 = 0.15;
+/// The window is asked to come back a little earlier: it takes a few frames to be seen below its picture.
+const ASK: f32 = 0.27;
+/// How long a restored window gets to draw itself, then how long its picture takes to fade. The picture is coarse:
+/// cutting to the sharp window at once looks like a jolt.
+const PAINT: f32 = 0.04;
+const FADE: f32 = 0.1;
 /// The strip is drawn, but takes a few frames to be seen.
 const SETTLE: f32 = 0.06;
 /// The window was not minimized after all, or hangs and does not come up: let go of its picture.
-const GIVE_UP: f32 = 0.3;
+const GIVE_UP: f32 = 0.4;
 /// Minimized windows whose picture is kept for the way back, some 2 MB each. The others come back the way of Windows.
 const KEEP: usize = 5;
 
@@ -44,8 +50,6 @@ enum Stage {
     Waiting(Instant),
     Down,
     Up,
-    /// Over the window again, which is about to be restored; `true` once it is.
-    Landed(Instant, bool),
 }
 
 struct Flight {
@@ -60,18 +64,27 @@ struct Flight {
     /// 0 at the window, 1 in the icon.
     t: f32,
     stage: Stage,
+    /// On the way up: when the window was asked to come back, and when it was.
+    asked: Option<Instant>,
+    back: Option<Instant>,
+    /// How far the picture has faded, 0..1.
+    gone: f32,
 }
 
 impl Flight {
     /// The window is back; its picture only stands in for the strip, until that is there too.
     fn only_ground(&self) -> bool {
-        matches!(self.stage, Stage::Landed(since, true) if since.elapsed().as_secs_f32() > HOLD)
+        self.gone == 1.0
+    }
+
+    fn shape(&self) -> [f32; 3] {
+        shape(if self.stage == Stage::Up { ((self.t - THERE) / (1.0 - THERE)).max(0.0) } else { self.t })
     }
 }
 
 pub struct Flights {
     /// Shown around everything that flies, right behind the bar. Clicks go through it.
-    sky: HWND,
+    pub sky: HWND,
     bar: HWND,
     surface: Option<Surface>,
     area: RECT,
@@ -82,8 +95,9 @@ pub struct Flights {
     /// Icons on screen, by window.
     icons: HashMap<isize, RECT>,
     now: Vec<Flight>,
-    /// Pictures of minimized windows, where those were, and the colour of the strip below.
-    kept: Vec<(HWND, Picture, RECT, [f32; 3])>,
+    /// Pictures of minimized windows, where those were, and the colour of the strip below. The last one, the likeliest to
+    /// come back, is as sharp as it was taken; the others are made smaller.
+    kept: Vec<(HWND, Picture, RECT, [f32; 3], bool)>,
     last: Instant,
     /// When the strip was last not ready.
     bare: Instant,
@@ -170,7 +184,7 @@ impl Flights {
         let place = union(RECT { bottom: ground.unwrap_or(open.bottom), ..open }, *icon);
         self.area = if first { place } else { union(self.area, place) };
         let (t, stage) = if up { (1.0, Stage::Up) } else { (0.0, Stage::Waiting(Instant::now())) };
-        self.now.push(Flight { hwnd: h, picture, open, ground, tone, t, stage });
+        self.now.push(Flight { hwnd: h, picture, open, ground, tone, t, stage, asked: None, back: None, gone: 0.0 });
         self.last = Instant::now();
         let a = self.area;
         unsafe {
@@ -210,12 +224,13 @@ impl Flights {
         if let Some(f) = self.now.iter_mut().find(|f| f.hwnd == h) {
             // On its way down: turn round.
             if matches!(f.stage, Stage::Waiting(_) | Stage::Down) {
-                f.stage = Stage::Up;
+                // From the same shape on.
+                (f.stage, f.t) = (Stage::Up, THERE + (1.0 - THERE) * f.t);
             }
             return true;
         }
         let Some(i) = self.kept.iter().position(|k| k.0 == h) else { return false };
-        let (_, picture, open, tone) = self.kept.remove(i);
+        let (_, picture, open, tone, _) = self.kept.remove(i);
         wanted() && self.start(gpu, h, picture, open, tone, true)
     }
 
@@ -240,7 +255,7 @@ impl Flights {
             // A window that reaches below the bar stays there.
             .filter(|f| bar.is_none_or(|y| f.open.bottom <= y + 4))
             .filter_map(|f| {
-                let [top, bottom, bend] = shape(f.t);
+                let [top, bottom, bend] = f.shape();
                 let icon = self.icons.get(&(f.hwnd.0 as isize))?;
                 let row = |y: i32| (y - origin.1) as f32 / k;
                 let from = match bar {
@@ -250,7 +265,7 @@ impl Flights {
                     None => 0.0,
                 };
                 let ground = f.ground.filter(|_| bar.is_none()).map_or(0.0, row);
-                Some((&f.picture, Glass { pill: local(&f.open), bg: local(icon), opt: [top, bottom, bend, from], tint: [ground, f.tone[0], f.tone[1], f.tone[2]], ..Default::default() }))
+                Some((&f.picture, Glass { pill: local(&f.open), bg: local(icon), opt: [top, bottom, bend, from], tint: [ground, f.tone[0], f.tone[1], f.tone[2]], cur: [f.gone, 0.0, 0.0, 0.0], ..Default::default() }))
             })
             .collect()
     }
@@ -258,10 +273,14 @@ impl Flights {
     fn end(&mut self, gpu: &Gpu, i: usize) {
         let f = self.now.remove(i);
         native_animation(f.hwnd, true);
-        if f.stage == Stage::Down
-            && let Ok(small) = gpu.smaller(&f.picture)
-        {
-            self.kept.push((f.hwnd, small, f.open, f.tone));
+        if f.stage == Stage::Down {
+            // Only the last one can still be a large one.
+            if let Some(last) = self.kept.pop()
+                && let Ok(small) = if last.4 { gpu.smaller(&last.1) } else { Ok(last.1) }
+            {
+                self.kept.push((last.0, small, last.2, last.3, false));
+            }
+            self.kept.push((f.hwnd, f.picture, f.open, f.tone, true));
             if self.kept.len() > KEEP {
                 self.kept.remove(0);
             }
@@ -269,7 +288,6 @@ impl Flights {
         if self.now.is_empty() {
             let _ = unsafe { ShowWindow(self.sky, SW_HIDE) };
             self.surface = None;
-            drop(f);
             gpu.trim();
         }
     }
@@ -291,10 +309,10 @@ impl Flights {
 
     /// Is a window just leaving its place, or back in it? What stands below it changes then.
     pub fn at_window(&self) -> bool {
-        self.now.iter().any(|f| f.t < 0.1)
+        self.now.iter().any(|f| f.t < ASK)
     }
 
-    /// Next frame. `ground`: the strip is as it should be. Returns the windows whose picture is back in place: they are to be restored now.
+    /// Next frame. `ground`: the strip is as it should be. Returns the windows whose picture is almost back in place: they are to be restored now.
     pub fn step(&mut self, gpu: &Gpu, ground: bool) -> Vec<HWND> {
         let now = Instant::now();
         let by = (now - self.last).as_secs_f32().min(0.05) / TIME;
@@ -319,13 +337,17 @@ impl Flights {
                 }
                 Stage::Up => {
                     f.t = (f.t - by).max(0.0);
-                    if f.t == 0.0 {
-                        f.stage = Stage::Landed(now, false);
+                    if f.t <= ASK && f.asked.is_none() {
+                        f.asked = Some(now);
                         back.push(f.hwnd);
+                    } else if f.asked.is_some() && !iconic && f.back.is_none() {
+                        f.back = Some(now);
                     }
+                    if f.back.is_some_and(|b| late(b, PAINT)) {
+                        f.gone = (f.gone + by * TIME / FADE).min(1.0);
+                    }
+                    done |= f.gone == 1.0 && (ground || f.ground.is_none()) || f.back.or(f.asked).is_some_and(|since| late(since, GIVE_UP));
                 }
-                Stage::Landed(_, false) if !iconic => f.stage = Stage::Landed(now, true),
-                Stage::Landed(since, there) => done |= late(since, if there && (ground || f.ground.is_none()) { HOLD } else { GIVE_UP }),
             }
             if done {
                 self.end(gpu, i);

@@ -98,6 +98,9 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
   khi thanh tự thu nhỏ, hoặc khi chuột nhấn xuống ở vùng nút thu nhỏ (`EVENT_SYSTEM_CAPTURESTART`). Win+D, Win+Down bằng bàn phím vẫn dùng hoạt ảnh gốc.
 - Hút vào icon vẽ bằng một ảnh chụp và shader `genie`. Đừng ghép từ nhiều DWM thumbnail: 120 dải chỉ được 36 hình/giây. Ảnh và vùng vẽ nhỏ hơn thật 2-3 lần (`coarse`):
   để nguyên cỡ thì RAM lên 144 MB. Chỉ giữ ảnh của 5 cửa sổ thu nhỏ gần nhất (`KEEP`); cửa sổ cũ hơn mở lại bằng hoạt ảnh gốc.
+- Ảnh bay mờ hơn cửa sổ thật, nên cắt thẳng sang cửa sổ trông như giật. Khi mở lại, cửa sổ thật được gọi lên **trước** khi ảnh tới nơi (`ASK`), có 40 ms để tự vẽ
+  (`PAINT`), rồi ảnh tan dần (`FADE`). Cửa sổ phải nằm sau `sky` cả lúc được đưa lên (`raise_behind`), nếu không nó nháy nét một khung. Chỉ ảnh của cửa sổ
+  thu nhỏ gần nhất giữ nguyên cỡ chụp.
 - Tiến trình canh giữ phải là con của Explorer (`spawn_under_explorer`), nếu không đóng terminal sẽ giết cả hai và mất taskbar.
 - Khi thoát gọi `TerminateProcess`: giải phóng đối tượng GPU từng mất vài giây.
 - Cửa sổ thông báo của Windows luôn "visible", chỉ bị cloak: phải nghe `EVENT_OBJECT_UNCLOAKED`. `EnumWindows` không liệt kê nó, dùng `FindWindowExW`.

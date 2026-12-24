@@ -13,6 +13,8 @@ else{
  Patch 'src\system\toasts.rs' '[(&str, &str); 1] = [(r"\zalo.exe", "Zalo")]' '[(&str, &str); 2] = [(r"\zalo.exe", "Zalo"), (r"\msedge.exe", "Zalo")]'
  Patch 'src\bar\mod.rs' 'let mut s = dx as f32 / 96.0;' 'let mut s = std::env::var("SIM_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(dx as f32 / 96.0);'
  Patch 'src\bar\mod.rs' 'self.monitor = info.rcMonitor;' 'self.monitor = info.rcMonitor; if std::env::var_os("SIM_LOW").is_some() { self.monitor.top = self.monitor.bottom - 768; }'
+ # Minimize or restore the window in wParam as a click on its icon would, without having to find that icon.
+ Patch 'src\bar\mod.rs' 'WM_TOASTS => self.show_toasts(),' 'WM_TOASTS => self.show_toasts(), m if m == WM_APP + 99 => { let h = HWND(e.w.0 as _); if unsafe { IsIconic(h) }.as_bool() { self.bring(h) } else { self.fly_down(h); let _ = unsafe { ShowWindowAsync(h, SW_MINIMIZE) }; } }'
  foreach($f in 'pub fn power() -> Option<(u32, bool)> {','pub fn brightness() -> Option<f32> {'){Patch 'src\system\controls.rs' $f ($f+' if std::env::var_os("SIM_PC").is_some() { return None; }')}
 }
 Push-Location $copy

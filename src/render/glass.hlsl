@@ -70,7 +70,8 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
 
 // A window's picture pulled into its icon: pill = the open window and bg = the icon, both left, top, right, bottom;
 // opt = how far its top edge, its bottom edge and the bend are, 0..1, and the row above which nothing is drawn;
-// tint.x = the row down to which the strip below it flies along (0: there is none), tint.yzw = the colour of that.
+// tint.x = the row down to which the strip below it flies along (0: there is none), tint.yzw = the colour of that;
+// cur.x = how far the picture has faded, 0..1. The strip does not.
 SamplerState fine : register(s1);
 
 float4 genie(float4 pos : SV_Position) : SV_Target {
@@ -84,5 +85,6 @@ float4 genie(float4 pos : SV_Position) : SV_Target {
     float2 at = float2(a / (r - l), (pos.y - top) / max(bottom - top, 0.01));
     float3 c = tex.Sample(fine, at).rgb;
     if (tint.x > 0 && pos.y > bottom) c = tint.yzw;
+    else cover *= 1 - cur.x;
     return float4(c, 1) * cover;
 }
