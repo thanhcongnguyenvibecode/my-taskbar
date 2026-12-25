@@ -75,6 +75,8 @@ struct Piece {
 pub struct Start {
     lists: Lists,
     query: String,
+    /// All of `query` is selected: what is typed next replaces it.
+    selected: bool,
     all_pins: bool,
     all_recent: bool,
     /// All apps by name instead of by group.
@@ -92,7 +94,7 @@ pub struct Start {
 
 impl Start {
     pub fn new() -> Start {
-        let mut s = Start { lists: start::lists(), query: String::new(), all_pins: false, all_recent: false, listing: false, group: None, pieces: vec![], height: 0.0, top: 0.0, turned: None, icons: Default::default() };
+        let mut s = Start { lists: start::lists(), query: String::new(), selected: false, all_pins: false, all_recent: false, listing: false, group: None, pieces: vec![], height: 0.0, top: 0.0, turned: None, icons: Default::default() };
         s.arrange();
         s
     }
@@ -312,7 +314,12 @@ impl View for Start {
         let hint = self.query.is_empty();
         ui.ink(if hint { 0.55 } else { 0.95 });
         let text = if hint { "Tìm ứng dụng và tệp gần đây" } else { &format!("{}|", self.query) };
-        ui.text(text, Font::Body, Align::Left, rect(PAD + 46.0, 18.0, INNER - 64.0, SEARCH));
+        let at = rect(PAD + 46.0, 18.0, INNER - 64.0, SEARCH);
+        if self.selected {
+            ui.selected(&self.query, Font::Body, at);
+        } else {
+            ui.text(text, Font::Body, Align::Left, at);
+        }
 
         if self.pieces.is_empty() {
             ui.ink(0.6);
@@ -383,10 +390,20 @@ impl View for Start {
     }
 
     fn typed(&mut self, c: char) -> bool {
+        if c == '\u{1}' {
+            // Ctrl+A
+            self.selected = !self.query.is_empty();
+            return self.selected;
+        }
+        if c.is_control() && !matches!(c, '\u{8}' | '\u{7f}') {
+            return false;
+        }
+        if std::mem::take(&mut self.selected) {
+            self.query.clear();
+        }
         match c {
             '\u{8}' => drop(self.query.pop()),
             '\u{7f}' => self.query.clear(), // Ctrl+Backspace
-            c if c.is_control() => return false,
             // More would not fit in the box.
             c if self.query.chars().count() < 60 => self.query.push(c),
             _ => {}
@@ -400,6 +417,7 @@ impl View for Start {
         if !matches!(k, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
             return None;
         }
+        self.selected = false;
         let all = || self.pieces.iter().enumerate().filter(|(_, p)| p.to.is_some()).map(|(i, p)| (i as u32, p.r));
         let to = match from.and_then(|i| self.pieces.get(i as usize)) {
             Some(p) => neighbour(p.r, all(), k).or(from)?,
@@ -429,6 +447,22 @@ impl View for Start {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_a_selects_what_was_typed() {
+        let mut s = Start::new();
+        assert!(!s.typed('\u{1}'), "nothing to select");
+        let mut after = |keys: &str| {
+            s.query.clear();
+            keys.chars().for_each(|c| _ = s.typed(c));
+            (s.query.clone(), s.selected)
+        };
+        assert_eq!(after("zalo\u{1}"), ("zalo".into(), true));
+        assert_eq!(after("zalo\u{1}\u{8}"), ("".into(), false));
+        assert_eq!(after("zalo\u{1}w"), ("w".into(), false));
+        assert_eq!(after("zalo\u{1}\r"), ("zalo".into(), true), "Enter opens, it does not type");
+        assert_eq!(after("zalo\u{8}"), ("zal".into(), false));
+    }
 
     #[test]
     fn arrows_go_to_the_nearest_piece() {

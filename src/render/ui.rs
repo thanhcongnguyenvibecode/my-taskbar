@@ -168,6 +168,18 @@ impl Ui<'_> {
         self.write(t, font, align, false, r);
     }
 
+    /// Text from the left, marked as selected.
+    pub fn selected(&self, t: &str, font: Font, r: D2D_RECT_F) {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        if self.fonts.layout(t, font, Align::Left, false, &r).and_then(|l| unsafe { l.GetMetrics(&mut m) }).is_ok() {
+            let (w, h) = (m.widthIncludingTrailingWhitespace.min(r.right - r.left), m.height + 4.0);
+            self.color(BLUE, 0.55);
+            self.fill(rect(r.left - 3.0, (r.top + r.bottom - h) / 2.0, w + 6.0, h), 4.0);
+        }
+        self.ink(0.95);
+        self.text(t, font, Align::Left, r);
+    }
+
     fn write(&self, t: &str, font: Font, align: Align, wrap: bool, r: D2D_RECT_F) {
         if let Ok(l) = self.fonts.layout(t, font, align, wrap, &r) {
             unsafe { self.c.DrawTextLayout(Vector2 { X: r.left, Y: r.top }, &l, self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP) };

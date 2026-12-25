@@ -10,7 +10,7 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 ## Sử dụng
 
 - **Thoát, trả lại taskbar Windows:** `Ctrl+Alt+Shift+R`, hoặc chuột phải vào chỗ trống trên thanh > Thoát.
-- **Nút Start** hoặc phím Win mở bảng Start bằng kính: ghim, gần đây, ứng dụng theo nhóm, nguồn. Gõ để tìm (không cần dấu), mũi tên và Enter để chọn, chuột phải vào ứng dụng: các lệnh như trong Start của Windows (tệp gần đây, quyền quản trị, vị trí tệp, ghim, gỡ cài đặt). Chuột phải vào nút: menu Win+X. Phím Win cũng mở bảng này; `Ctrl+Esc` mở Start của Windows.
+- **Nút Start** hoặc phím Win mở bảng Start bằng kính: ghim, gần đây, ứng dụng theo nhóm, nguồn. Gõ để tìm (không cần dấu; `Ctrl+A` chọn hết chữ đã gõ), mũi tên và Enter để chọn, chuột phải vào ứng dụng: các lệnh như trong Start của Windows (tệp gần đây, quyền quản trị, vị trí tệp, ghim, gỡ cài đặt). Chuột phải vào nút: menu Win+X. Phím Win cũng mở bảng này; `Ctrl+Esc` mở Start của Windows.
 - **Rê chuột vào icon** của ứng dụng đang mở để xem trước các cửa sổ của nó, hình sống. Bấm vào hình để mở cửa sổ đó, bấm dấu X để đóng.
 - **Icon ứng dụng:** chuột trái mở / chuyển / thu nhỏ, chuột giữa mở cửa sổ mới, chuột phải: tệp gần đây, ghim, đóng, chọn cửa sổ.
 - **Nhiều màn hình:** mỗi màn hình có taskbar Windows thì có một thanh với Start, ứng dụng và đồng hồ. Bật / tắt trong Cài đặt Windows > Cá nhân hóa > Thanh tác vụ > Hiện thanh tác vụ trên mọi màn hình.
