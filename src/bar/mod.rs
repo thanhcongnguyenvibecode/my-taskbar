@@ -473,8 +473,18 @@ impl Bar {
         gpu.watch(r, self.strip.rect.map(|s| s.top));
     }
 
+    /// Other windows over `view` would cut off the grown icons, and the strip would hide the bar.
+    fn keep_on_top(&self) {
+        if self.visible {
+            for h in [self.view, self.input] {
+                window::keep_on_top(h);
+            }
+        }
+    }
+
     /// Fill the edge below the windows, or stop doing so.
     fn cover(&mut self) {
+        self.keep_on_top();
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = unsafe { GetMonitorInfoW(self.mon, &mut info) };
         let (m, edge) = (info.rcMonitor, info.rcWork.bottom);
@@ -563,6 +573,7 @@ impl Bar {
         if self.hover != on {
             self.hover = on;
             self.last = Instant::now();
+            self.keep_on_top();
             self.place_input();
         }
         if !on {

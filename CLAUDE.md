@@ -120,6 +120,10 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Có cửa sổ khác nằm trên (ví dụ một ghi chú luôn nổi trên cùng) thì chụp màn hình sẽ dính nó. Khi đó `flight.rs` xin hình từ chính cửa sổ (`system/print.rs`, `PrintWindow`,
   15-50 ms, Illustrator 80-115 ms) ở luồng khác, chờ tối đa 150 ms (`ANSWER`), quá thì dùng hoạt ảnh gốc. `sky` phải là topmost **trước** khi được đặt sau ghi chú: đặt sau cửa sổ topmost
   cuối cùng thì nó thành cửa sổ thường, và cửa sổ mở lại nhảy lên trên nó.
+- Windows có lúc để cửa sổ thường nằm trên `view` dù nó vẫn mang cờ topmost (gặp 25/12/2026, chưa rõ cái gì gây ra): icon phóng to bị cắt ngang ở mép vùng làm việc,
+  dải lấp có thể che cả thanh. `window::keep_on_top` nhìn thứ tự thật, không nhìn cờ, và đưa nó lên lại khi rê chuột vào hoặc khi cửa sổ đổi.
+  Phải `HWND_NOTOPMOST` rồi mới `HWND_TOPMOST`: chỉ gọi `HWND_TOPMOST` thì Windows trả về thành công mà không làm gì. Lỗi này chỉ lộ ra khi thanh được **Explorer** khởi động,
+  chạy từ shell của phiên thì không thấy.
 - Màn hình phụ có thanh khi và chỉ khi Windows có taskbar ở đó (`Shell_SecondaryTrayWnd`), nên công tắc trong Cài đặt của Windows vẫn có tác dụng. Taskbar gốc chỉ bị ẩn
   sau khi thanh ở đó đã chạy được. Mỗi thanh có `Gpu` riêng (màn hình ngoài của laptop có thể nối vào card khác), nhưng các màn hình cùng card chung một `Device`: không chung thì hai thanh là 100–106 MB. Một tiến trình chỉ được nhân bản mỗi màn hình một lần.
 - Tiến trình canh giữ phải là con của Explorer (`spawn_under_explorer`), nếu không đóng terminal sẽ giết cả hai và mất taskbar.
@@ -173,6 +177,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `minimize.ps1` | Đường bay của cửa sổ khi thu nhỏ / mở lại. Mượn chuột 0,2 giây |
 | `covered.ps1` | Cửa sổ bay dưới một ghi chú luôn nổi trên cùng, ghi chú vẫn nguyên. Che màn hình vài giây, không đụng chuột |
 | `covered.ps1 -Keys` | Như trên, thêm Win+Down và Win+D hai lần. **Bấm phím thật**, thu nhỏ mọi cửa sổ trong chốc lát: chỉ chạy khi máy rảnh |
+| `ontop.ps1` | Đẩy thanh xuống dưới mọi cửa sổ rồi xem nó có tự lên lại không. Khởi động lại thanh vài lần; `-Exe` chọn bản nào |
 | `two.ps1` | Hai thanh, mỗi thanh nửa màn hình; RAM |
 | `desktop.ps1` | Nút "Về màn hình chính". Thu nhỏ mọi cửa sổ trong chốc lát |
 | `notify.ps1` | Thông báo Windows, thông báo app tự vẽ, trả lại bản gốc khi thanh bị giết |

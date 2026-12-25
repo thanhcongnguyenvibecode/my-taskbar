@@ -25,7 +25,7 @@ use super::union;
 use crate::render::gpu::{Glass, Gpu, Picture, Surface};
 use crate::system::apps::cloaked;
 use crate::system::print::Print;
-use crate::window;
+use crate::window::{self, above, topmost};
 
 /// The mouse went down on the minimize button of window `w`.
 pub const WM_PRESSED: u32 = WM_APP + 7;
@@ -170,12 +170,6 @@ fn holds(a: &RECT, b: &RECT) -> bool {
     a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom
 }
 
-/// Every window above `h`, the nearest first.
-fn above(h: HWND) -> impl Iterator<Item = HWND> {
-    // The order may change on the way: never go round for ever.
-    std::iter::successors(Some(h), |h| unsafe { GetWindow(*h, GW_HWNDPREV) }.ok()).skip(1).take(5000)
-}
-
 /// Does `w` lie over the part `r` of `h`? Not what belongs to `h`, goes with it and may be in its picture; nor the
 /// windows of the bar, which no picture shows; nor what lets the mouse through, mostly large and empty.
 fn covers(w: HWND, h: HWND, r: &RECT) -> bool {
@@ -189,10 +183,6 @@ fn covers(w: HWND, h: HWND, r: &RECT) -> bool {
             && frame_of(w).is_some_and(|f| meet(&f, r))
             && !cloaked(w)
     }
-}
-
-fn topmost(h: HWND) -> bool {
-    unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
 
 fn pressed() -> bool {

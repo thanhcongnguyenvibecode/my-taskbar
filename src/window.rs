@@ -81,3 +81,50 @@ pub fn register() -> Result<()> {
 pub fn create(extra: WINDOW_EX_STYLE) -> Result<HWND> {
     unsafe { CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | extra, CLASS, w!("My Taskbar"), WS_POPUP, 0, 0, 1, 1, None, None, Some(GetModuleHandleW(None)?.into()), None) }
 }
+
+/// Every window above `h`, the nearest first.
+pub fn above(h: HWND) -> impl Iterator<Item = HWND> {
+    // The order may change on the way: never go round for ever.
+    std::iter::successors(Some(h), |h| unsafe { GetWindow(*h, GW_HWNDPREV) }.ok()).skip(1).take(5000)
+}
+
+pub fn topmost(h: HWND) -> bool {
+    unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
+/// Bring `h` back over all ordinary windows. Windows can let some come up over a topmost one, which still says it is
+/// topmost then. Returns whether that had happened.
+pub fn keep_on_top(h: HWND) -> bool {
+    let under = above(h).any(|w| !topmost(w) && unsafe { IsWindowVisible(w) }.as_bool());
+    if under {
+        // Asked for topmost alone, Windows says yes and does nothing for a program that is not the one in use.
+        for after in [HWND_NOTOPMOST, HWND_TOPMOST] {
+            let _ = unsafe { SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE) };
+        }
+    }
+    under
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_that_sank_comes_back_on_top() {
+        register().unwrap();
+        let (bar, other) = (create(WS_EX_NOACTIVATE).unwrap(), create(WS_EX_NOACTIVATE).unwrap());
+        let keep = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        unsafe {
+            let _ = ShowWindow(other, SW_SHOWNOACTIVATE);
+            SetWindowPos(other, Some(HWND_NOTOPMOST), 0, 0, 0, 0, keep).unwrap();
+            SetWindowPos(bar, Some(other), 0, 0, 0, 0, keep).unwrap();
+        }
+        assert!(above(bar).any(|w| w == other));
+        assert!(keep_on_top(bar));
+        assert!(topmost(bar) && !above(bar).any(|w| w == other));
+        unsafe {
+            let _ = DestroyWindow(bar);
+            let _ = DestroyWindow(other);
+        }
+    }
+}
