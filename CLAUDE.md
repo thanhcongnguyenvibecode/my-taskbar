@@ -11,13 +11,13 @@ Taskbar liquid glass kiểu macOS cho Windows, viết bằng Rust, thay thế ta
 - Kiến trúc rõ ràng, dễ mở rộng; ít mã, ít thư viện (chỉ các crate `windows*`, thêm `winresource` lúc build).
 - Không để người dùng rơi vào cảnh không có taskbar nào.
 
-## Trạng thái (25/12/2026, bản 1.3.8)
+## Trạng thái (27/12/2026, bản 1.3.9)
 
 Đã xong: thanh, khay hệ thống, lịch, trung tâm điều khiển, menu, thông báo kính, kéo thả tệp, dải lấp dưới cửa sổ lớn, bảng Start, cài đặt / gỡ,
 cập nhật OTA. Bộ cài: `dist\MyTaskbar-Setup.exe`.
 
-Hai máy của người dùng: laptop ở nhà (2560x1600, 165 Hz, Intel UHD) chạy thanh từ `target\release\my-taskbar.exe`, khóa Run `My Taskbar` trỏ tới đó;
-PC (2560x1440, 59 Hz, RTX 3060, không pin) cài bằng bộ cài.
+Hai máy của người dùng: laptop ở nhà (2560x1600, 165 Hz, Intel UHD và RTX 3060 Laptop) và PC (2560x1440, 59 Hz, RTX 3060, không pin).
+Cả hai chạy bản cài bằng bộ cài, `%LOCALAPPDATA%\Programs\My Taskbar\my-taskbar.exe`; trên laptop đã xác nhận khóa Run `My Taskbar` trỏ tới đó (24/12/2026).
 
 **Chưa làm / chờ người dùng quyết định**
 - Kho GitHub `thanhcongnguyenvibecode/my-taskbar` **công khai**; bản phát hành đầu tiên là v1.3.0 (23/12/2026), OTA tải từ đó.
@@ -28,6 +28,7 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
+- Bấm icon của app nhiều cửa sổ thì hiện bảng xem trước (1.3.9): chưa thử tự động trên thanh thật.
 - Xem trước cửa sổ: hơn 8 cửa sổ; cửa sổ chạy quyền quản trị. Người dùng thấy lần hiện đầu hơi chậm, nhưng chấp nhận (24/12/2026).
 - Thanh trên màn hình phụ: mới thử bằng cách chia đôi một màn hình (`two.ps1`). Chưa thử màn hình thật: cắm / rút, khác tỉ lệ, màn hình bên trái (tọa độ âm), laptop hai card.
 - Cửa sổ bay dưới ghi chú: mới thử bằng cửa sổ thử; Illustrator thật và nút thu nhỏ của cửa sổ bị che thì chưa.
@@ -150,8 +151,8 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 
 **Khi làm việc trong phiên trợ lý**
 - Ghi vào HKCU hoặc AppData từ shell của phiên có thể chỉ vào **bản sao riêng của ứng dụng Claude**. Cần registry thật thì dùng tab Terminal của người dùng.
-- Bật thanh cho người dùng bằng `explorer.exe "<thư mục dự án>\target\release\my-taskbar.exe"`, đừng chạy từ shell.
-- Thanh đang chạy sẽ khóa `target\release\my-taskbar.exe`: tắt nó trước khi build bản release, và **bật lại khi xong**.
+- Bật thanh cho người dùng bằng `explorer.exe "<đường dẫn đầy đủ của bản cài>"`, đừng chạy từ shell. `target\release` có thể là bản cũ hơn.
+- Nếu thanh đang chạy từ `target\release\my-taskbar.exe` thì tệp đó bị khóa: tắt nó trước khi build bản release, và **bật lại bản cài khi xong**.
 - Màn hình **tắt** thì Windows không dựng khung hình: không có nền, không có dải lấp, bảng nào cũng chờ hết 250 ms. Đừng đo hiệu năng lúc đó
   (`Get-PnpDevice -Class Monitor -PresentOnly` trống là đang tắt).
 - Chỉ có một bản chạy cùng lúc (mutex); bản thứ hai tự thoát.
