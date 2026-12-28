@@ -15,6 +15,8 @@ else{
  Patch 'src\bar\mod.rs' 'self.monitor = info.rcMonitor;' 'self.monitor = info.rcMonitor; if std::env::var_os("SIM_LOW").is_some() { self.monitor.top = self.monitor.bottom - 768; }'
  # Minimize or restore the window in wParam as a click on its icon would, without having to find that icon.
  Patch 'src\bar\mod.rs' 'WM_TOASTS => self.show_toasts(),' 'WM_TOASTS => self.show_toasts(), m if m == WM_APP + 99 => { let h = HWND(e.w.0 as _); self.out.push(if unsafe { IsIconic(h) }.as_bool() { Cross::Bring(h) } else { Cross::Minimize(h) }) }'
+ # WM_APP+98 hangs it for good (hang.ps1).
+ Patch 'src\bar\mod.rs' 'WM_TRAY => self.tray_changed(),' 'WM_TRAY => self.tray_changed(), m if m == WM_APP + 98 => loop { std::thread::sleep(std::time::Duration::from_secs(1)) },'
  # SIM_TWO=1: the right half of the screen plays the main one, the left half another. Only one can be duplicated: that
  # one's glass has no picture.
  Patch 'src\bar\mod.rs' 'self.monitor = info.rcMonitor;' 'self.monitor = info.rcMonitor; if std::env::var_os("SIM_TWO").is_some() { let mid = (self.monitor.left + self.monitor.right) / 2; if self.main { self.monitor.left = mid } else { self.monitor.right = mid } }'

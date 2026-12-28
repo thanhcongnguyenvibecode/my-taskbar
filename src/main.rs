@@ -29,7 +29,13 @@ fn main() {
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let name = std::env::current_exe().ok().and_then(|p| Some(p.file_stem()?.to_string_lossy().to_lowercase())).unwrap_or_default();
     let done = match args.first().map(String::as_str) {
-        Some("--guard") => return taskbar::guard(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0)),
+        Some("--guard") => {
+            let hung = taskbar::guard(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0));
+            if hung && setup::ask("My Taskbar bị treo nên đã được tắt. Taskbar Windows đã trở lại.\n\nMở lại My Taskbar?".into()) {
+                let _ = std::env::current_exe().map(|exe| setup::start_detached(&exe, ""));
+            }
+            return;
+        }
         Some(system::icons::FLAG) => {
             let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
             return system::icons::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(48), has("bigger"));

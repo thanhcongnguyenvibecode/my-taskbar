@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod controls;
 pub mod drop;
 pub mod find;
+pub mod hang;
 pub mod icons;
 pub mod index;
 pub mod print;

@@ -1,5 +1,5 @@
 //! The Windows taskbar: hidden, never reconfigured. The work area stays the same, so windows and desktop icons do not
-//! move. A second copy of this exe (`--guard`) shows it again whenever the bar ends, however it ends.
+//! move. A second copy of this exe (`--guard`) shows it again whenever the bar ends, however it ends, and ends it when it hangs.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -136,14 +136,11 @@ pub fn spawn_under_explorer(exe: &Path, args: &str) -> Result<()> {
     }
 }
 
-/// `--guard <pid>`: wait for the bar to end, then give the Windows taskbar back.
-pub fn guard(pid: u32) {
-    unsafe {
-        if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            WaitForSingleObject(p, INFINITE);
-        }
-        show(explorer_tray(), true);
-        others().into_iter().for_each(|o| show(o.0, true));
-        super::toasts::reveal_all();
-    }
+/// `--guard <pid>`: wait for the bar to end, or end it when it hangs, then give the Windows taskbar back. Returns whether it hung.
+pub fn guard(pid: u32) -> bool {
+    let hung = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) }.is_ok_and(|p| super::hang::wait(p, pid));
+    show(explorer_tray(), true);
+    others().into_iter().for_each(|o| show(o.0, true));
+    super::toasts::reveal_all();
+    hung
 }

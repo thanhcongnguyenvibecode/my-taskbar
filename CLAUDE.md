@@ -76,6 +76,8 @@ nhận tiêu điểm), `popup` (menu cạnh bảng Start, không lấy tiêu đi
 `sky` (`bar/flight.rs`: chỉ hiện trong lúc cửa sổ bị hút vào / chui ra khỏi icon, nằm ngay sau `view`, chuột đi xuyên qua; đoạn trong thanh do chính thanh vẽ, trên kính và dưới icon).
 
 Tiến trình thứ hai, `my-taskbar.exe --guard <pid>`, chờ thanh kết thúc theo bất kỳ cách nào rồi hiện lại taskbar Windows và thông báo gốc.
+Nó cũng hỏi thanh mỗi 3 giây (`system/hang.rs`): 3 lần liền không trả lời thì ghi các luồng vào `%APPDATA%\my-taskbar\hang.dmp`, tắt thanh, trả lại taskbar (10–12 giây sau khi treo) rồi hỏi có mở lại không.
+Đọc tệp đó bằng `python -I scripts\test\dump.py`. Chỉ thấy khi luồng chính ngừng nhận tin nhắn; thanh vẽ sai mà vẫn trả lời thì không.
 
 Tiến trình thứ ba, `--icons <cỡ>`, đọc icon cho thanh và bảng Start (`system/icons.rs`) và chỉ sống trong lúc đọc.
 
@@ -130,7 +132,7 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Windows có lúc để cửa sổ thường nằm trên `view` dù nó vẫn mang cờ topmost (gặp 25/12/2026, chưa rõ cái gì gây ra): icon phóng to bị cắt ngang ở mép vùng làm việc,
   dải lấp có thể che cả thanh. `window::keep_on_top` nhìn thứ tự thật, không nhìn cờ, và đưa nó lên lại khi rê chuột vào hoặc khi cửa sổ đổi.
   Phải `HWND_NOTOPMOST` rồi mới `HWND_TOPMOST`: chỉ gọi `HWND_TOPMOST` thì Windows trả về thành công mà không làm gì. Lỗi này chỉ lộ ra khi thanh được **Explorer** khởi động,
-  chạy từ shell của phiên thì không thấy.
+  chạy từ shell của phiên thì không thấy. `MB_TOPMOST` của hộp thoại cũng bị bỏ qua như vậy (`setup::ask`).
 - Màn hình phụ có thanh khi và chỉ khi Windows có taskbar ở đó (`Shell_SecondaryTrayWnd`), nên công tắc trong Cài đặt của Windows vẫn có tác dụng. Taskbar gốc chỉ bị ẩn
   sau khi thanh ở đó đã chạy được. Mỗi thanh có `Gpu` riêng (màn hình ngoài của laptop có thể nối vào card khác), nhưng các màn hình cùng card chung một `Device`: không chung thì hai thanh là 100–106 MB. Một tiến trình chỉ được nhân bản mỗi màn hình một lần.
 - Tiến trình canh giữ phải là con của Explorer (`spawn_under_explorer`), nếu không đóng terminal sẽ giết cả hai và mất taskbar.
@@ -196,6 +198,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `calendar.ps1` | Chụp lịch tháng này, tháng có Tết và tháng nhuận. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `smooth.ps1` | Thời gian giữa các khung hình, số hình nền nhận được, RAM, CPU khi có sọc màu chạy sau kính. Tự chờ máy rảnh 45 giây. `start False`: ứng dụng ở trước giữ tiêu điểm, chạy lại |
 | `where.ps1` | RAM của thanh đang chạy nằm ở đâu: vùng nhớ, luồng, thư viện. Chỉ đọc |
+| `hang.ps1` | Làm bản thử treo thật hai lần: taskbar Windows tự trở lại, có tệp ghi chỗ kẹt, mở lại được; trước đó một phút không báo nhầm. Tự chờ máy rảnh 45 giây |
 | `winkey.ps1` | Phím Win mở / đóng bảng Start, Win+R vẫn nguyên. **Bấm phím thật** vài giây: chỉ chạy khi máy rảnh |
 | `screenshot.ps1` | Thanh có trong ảnh Win+PrtSc và Win+Shift+S. **Bấm phím thật**: chỉ chạy khi máy rảnh; tự xóa ảnh nó tạo |
 | `sizes.ps1` | Chụp thanh và các bảng ở 100, 125, 200, 300 % và màn hình thấp |
@@ -210,7 +213,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `memory.ps1` | RAM khi mở / đóng bảng 60 lần, rồi bảng Start 20 lần (thanh phải đang chạy) |
 | `lifecycle.ps1` | Cài, từ chối bản cập nhật bị sửa, cập nhật, đo, gỡ, trả lại khóa Run. Cần `build-dev.ps1 -Ota`, `release.ps1`, Python và chạy trong Terminal thật |
 
-Kết quả nằm ở `target\test\`. Các script viết cho màn hình 2560x1600 ở 150 % và một icon khay hiện sẵn; vị trí bấm tính từ mép phải của thanh.
+Kết quả nằm ở `target\test\`. Ảnh chụp cả màn hình dính cửa sổ riêng của người dùng: chỉ chụp vùng của thanh, hoặc kiểm tra bằng API. Các script viết cho màn hình 2560x1600 ở 150 % và một icon khay hiện sẵn; vị trí bấm tính từ mép phải của thanh.
 `drag.ps1 -Slot n` chọn icon của ứng dụng thử nếu ảnh `drag.png` cho thấy nó ngắm lệch.
 Chúng tắt thanh đang chạy: nhớ bật lại.
 

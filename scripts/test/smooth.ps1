@@ -19,10 +19,10 @@ try{
  $env:FRAMES="$out\frames-$Name.txt"; Remove-Item $env:FRAMES -EA 0; StartBar $Exe; $env:FRAMES=$null; $p=[W]::Panel(); $s=[W]::Scale()
  Start-Sleep 14; "$Name  memory at rest $(Memory)   cpu $(Cpu 30)"
  $movie=Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',"`"$film`"" -PassThru -WindowStyle Hidden
- Start-Sleep 5; & "$PSScriptRoot\shot.ps1" "$out\film-$Name.png" 0 0 2560 1440; "$Name  moving behind the bar   cpu $(Cpu 10)"
+ Start-Sleep 5; "$Name  moving behind the bar   cpu $(Cpu 10)"
  BarClick ((Rect).r-(Rect).l-[int](27*$s)); "start $(PanelShown)"
  foreach($k in 1..60){Send $p 0x20A 0 0 $(if($k%20 -lt 10){-120 -shl 16}else{120 -shl 16});Start-Sleep -m 110}
- & "$PSScriptRoot\shot.ps1" "$out\film2-$Name.png" 0 0 2560 1440; "$Name  start open, moving   memory $(Memory)"; Send $p 0x100 0 0 0x1B; Start-Sleep -m 500
+ "$Name  start open, moving   memory $(Memory)"; Send $p 0x100 0 0 0x1B; Start-Sleep -m 500
  BarClick ([int](47*$s)); "calendar $(PanelShown)"; foreach($k in 1..30){Send $p 0x20A 0 0 (-120 -shl 16);Start-Sleep -m 230}
  Send $p 0x100 0 0 0x1B; Start-Sleep 2; "$Name  closed   memory $(Memory)"
 }finally{if($movie){Stop-Process -Id $movie.Id -Force -EA 0}; StopBar; Start-Sleep 1; if($before){explorer.exe $before}}
