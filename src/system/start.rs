@@ -2,6 +2,7 @@
 //! used lately, and the user. Read on a thread soon after the bar starts and again at each opening, and kept, so that the
 //! panel has everything to show at once.
 
+use std::collections::HashSet;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,6 +23,7 @@ use windows::Win32::UI::Shell::{SIIGBF_ICONONLY, StrCmpLogicalW};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::*;
 
+use super::index;
 use super::apps::{display_name, installed_apps, link_target, pixels, shell_picture};
 use super::tray::Image;
 
@@ -47,9 +49,11 @@ pub struct Lists {
     /// Newest first, with when a file was used, or `None` for an app just installed.
     pub recent: Vec<(Arc<Entry>, Option<SystemTime>)>,
     pub user: Option<Arc<Entry>>,
+    /// Programs that are not in the Start menu. Only for searching.
+    pub others: Vec<Arc<Entry>>,
 }
 
-static KNOWN: Mutex<Lists> = Mutex::new(Lists { px: 0, all: vec![], pins: None, recent: vec![], user: None });
+static KNOWN: Mutex<Lists> = Mutex::new(Lists { px: 0, all: vec![], pins: None, recent: vec![], user: None, others: vec![] });
 
 /// A `WM_ENTRIES` is on its way: icons come in faster than they could be shown one by one.
 static POSTED: AtomicBool = AtomicBool::new(false);
@@ -86,7 +90,7 @@ fn read(px: i32, changed: impl Fn()) {
     let old = lists();
     let mut had: Vec<Arc<Entry>> = vec![];
     if old.px == px {
-        had.extend(old.all.iter().chain(old.recent.iter().map(|r| &r.0)).chain(&old.user).cloned());
+        had.extend(old.all.iter().chain(old.recent.iter().map(|r| &r.0)).chain(&old.user).chain(&old.others).cloned());
     }
     // Entries that stay keep their icon.
     let entry = |name: String, launch: String| {
@@ -109,6 +113,10 @@ fn read(px: i32, changed: impl Fn()) {
         KNOWN.lock().unwrap().pins.get_or_insert(pins);
         changed();
     }
+    // Without Windows Search there are none, as in Windows' own Start.
+    let others = other_programs(index::programs().unwrap_or_default(), &all).into_iter().map(|(name, path)| entry(name, path)).collect::<Vec<_>>();
+    KNOWN.lock().unwrap().others = others.clone();
+    changed();
 
     let Ok(wic) = (unsafe { CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }) else { return };
     if let Some(u) = user {
@@ -117,11 +125,18 @@ fn read(px: i32, changed: impl Fn()) {
     // What is in sight at first comes first.
     let pins = lists().pins.unwrap_or_default();
     let pinned = all.iter().filter(|e| pins.contains(&e.launch));
-    for e in pinned.chain(recent.iter().map(|r| &r.0)).chain(&all).filter(|e| e.icon.get().is_none()) {
+    for e in pinned.chain(recent.iter().map(|r| &r.0)).chain(&all).chain(&others).filter(|e| e.icon.get().is_none()) {
         // No bigger than asked: there are hundreds of them.
         let _ = e.icon.set(shell_picture(&wic, &e.launch, px, SIIGBF_ICONONLY).and_then(|p| pixels(&p)));
         changed();
     }
+}
+
+/// Name and path of those `programs` that are not among the apps already.
+fn other_programs(programs: Vec<PathBuf>, all: &[Arc<Entry>]) -> Vec<(String, String)> {
+    let known: HashSet<String> = all.iter().map(|e| e.name.to_lowercase()).collect();
+    let named = programs.into_iter().filter_map(|p| Some((p.file_stem()?.to_str()?.to_owned(), p.to_str()?.to_owned())));
+    named.filter(|(name, _)| !known.contains(&name.to_lowercase())).collect()
 }
 
 /// Manuals and web links, which installers like to add to the Start menu.
@@ -324,6 +339,13 @@ mod tests {
         assert!(is_document(r"shell:AppsFolder\https://nodejs.org/"));
         assert!(is_document(r"shell:AppsFolder\{6D80}\WinRAR\Rar.TXT"));
         assert!(!is_document(r"shell:AppsFolder\{6D80}\WinRAR\WinRAR.exe"));
+    }
+
+    #[test]
+    fn apps_are_not_listed_twice() {
+        let all = [Arc::new(Entry { name: "Zalo".into(), launch: String::new(), group: 0, icon: OnceLock::new() })];
+        let left = other_programs(vec![r"C:\D\zalo.lnk".into(), r"C:\D\LK magic.exe".into()], &all);
+        assert_eq!(left, [("LK magic".into(), r"C:\D\LK magic.exe".into())]);
     }
 
     #[test]

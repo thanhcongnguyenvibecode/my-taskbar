@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -32,6 +33,8 @@ const HEAD: f32 = 44.0;
 /// Recent files.
 const LINE: f32 = 54.0;
 const LINES: usize = 3;
+/// Programs from outside the Start menu that one search shows.
+const OTHERS: usize = 12;
 /// Groups.
 const CARD: f32 = 148.0;
 const CARDS: usize = 4;
@@ -108,15 +111,23 @@ impl Start {
             let mut found: Vec<_> = l.all.iter().filter_map(|e| Some((start::rank(&e.name, q)?, e))).collect();
             found.sort_by_key(|f| f.0);
             out.apps(found.into_iter().map(|f| f.1));
-            let files: Vec<_> = l.recent.iter().filter(|r| r.1.is_some() && start::rank(&r.0.name, q).is_some()).map(recent).collect();
+            // Below the apps, however well they match: many are installers and tools.
+            let mut others: Vec<_> = l.others.iter().filter_map(|e| Some((start::rank(&e.name, q)?, e))).collect();
+            others.sort_by_key(|f| f.0);
+            if !others.is_empty() {
+                let folder = |e: &Entry| Path::new(&e.launch).parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+                out.head("Chương trình khác", None);
+                out.recent(others.into_iter().take(OTHERS).map(|(_, e)| (e.clone(), folder(e))).collect());
+            }
+            let shown = |path: &str| l.others.iter().any(|e| e.launch == path);
+            let files: Vec<_> = l.recent.iter().filter(|r| r.1.is_some() && !shown(&r.0.launch) && start::rank(&r.0.name, q).is_some()).map(recent).collect();
             if !files.is_empty() {
-                // Without apps the first file is what Enter opens, so the title goes after it in the list, not on screen.
-                let title = out.0.len();
                 out.head("Tệp gần đây", None);
                 out.recent(files);
-                if title == 0 {
-                    out.0.swap(0, 1);
-                }
+            }
+            // Without apps the first line is what Enter opens, so the title goes after it in the list, not on screen.
+            if matches!(out.0.first(), Some(Piece { look: Look::Title(_), .. })) {
+                out.0.swap(0, 1);
             }
         } else if let Some(g) = self.group {
             out.head(GROUPS[g], Some(("\u{2039} Quay lại", To::Home)));

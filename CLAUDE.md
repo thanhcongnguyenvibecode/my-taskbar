@@ -31,6 +31,7 @@ Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa mà
 - Xem trước cửa sổ: hơn 8 cửa sổ; cửa sổ chạy quyền quản trị. Người dùng thấy lần hiện đầu hơi chậm, nhưng chấp nhận (24/12/2026).
 - Thanh trên màn hình phụ: mới thử bằng cách chia đôi một màn hình (`two.ps1`). Chưa thử màn hình thật: cắm / rút, khác tỉ lệ, màn hình bên trái (tọa độ âm), laptop hai card.
 - Cửa sổ bay dưới ghi chú: mới thử bằng cửa sổ thử; Illustrator thật và nút thu nhỏ của cửa sổ bị che thì chưa.
+- Bảng Start: bấm mở một mục trong "Chương trình khác" (mới thử tìm, 28/12/2026).
 - Bảng Start: hộp thoại Gỡ cài đặt của ứng dụng Store; Chạy với quyền quản trị; mở tệp gần đây từ menu. Phần còn lại của menu chuột phải đã thử (24/12/2026).
 - Bảng Start: các mục Ngủ, Khóa, Đăng xuất, Khởi động lại, Tắt máy (**đừng tự bấm khi thử**); gõ tiếng Việt bằng bộ gõ thật.
 - Ảnh xem trước trong thông báo của Snipping Tool thật (mới thử bằng thông báo giả lập). Thông báo Zalo thật đã đúng (24/12/2026).
@@ -143,6 +144,10 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Bảng Start được đọc trước 3 giây sau khi thanh chạy (`TIMER_AHEAD`): đọc lúc mở thì lần đầu phải chờ `Export-StartLayout` rồi mới tới icon.
 - Lệnh chuột phải trong bảng Start hỏi từ `IContextMenu` của chính Windows (`verbs.rs`, ~100 ms, luồng riêng) và cũng do nó thực hiện. Tệp gần đây lấy từ
   `IApplicationDocumentLists`. Lệnh riêng trong jump list của từng app (như "Cửa sổ ẩn danh") nằm trong tệp không công bố: không có. Với tệp thì không hỏi shell: nó nạp mọi phần mở rộng vào thanh.
+- Chương trình không có trong Start Menu (chỉ giải nén, như LK Magic) lấy từ chỉ mục Windows Search qua OLE DB (`system/index.rs`, ~50 ms, luồng nền), đọc cả danh sách
+  một lần mỗi lần mở bảng rồi lọc trong bộ nhớ: đừng hỏi chỉ mục theo từng phím. Ổ đĩa hoặc thư mục không được Windows lập chỉ mục thì không có. Trong thư mục có tệp exe
+  trùng tên thư mục thì chỉ tệp đó hiện, các exe khác là phần phụ (`choose`).
+- Mở tệp phải kèm thư mục của nó (`open_with`): chương trình giải nén có thể tìm tệp của mình ở thư mục hiện hành.
 - Icon cho bảng Start xin đúng cỡ, không `BIGGERSIZEOK`: gần 200 icon cỡ 256 px sẽ vượt giới hạn RAM.
 - Phím Win: `system/winkey.rs` nuốt lần nhả phím, gửi Win + phím ảo 0xE8 (đã đăng ký hotkey) rồi mới nhả. Nhờ vậy Start gốc không mở và thanh được quyền
   lấy tiêu điểm; chỉ `PostMessage` thì `SetForegroundWindow` bị từ chối. Khi cửa sổ chạy quyền quản trị ở trước, hook không nhận phím và Start gốc mở.
@@ -171,6 +176,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 |---|---|
 | `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |
 | `start.ps1` | Chụp bảng Start: ghim, cuộn, tìm, menu chuột phải, menu nguồn. Chỉ chạy khi máy rảnh: mất tiêu điểm là bảng đóng |
+| `find.ps1` | Chụp bảng Start khi tìm chương trình ngoài Start Menu. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `winkey.ps1` | Phím Win mở / đóng bảng Start, Win+R vẫn nguyên. **Bấm phím thật** vài giây: chỉ chạy khi máy rảnh |
 | `screenshot.ps1` | Thanh có trong ảnh Win+PrtSc và Win+Shift+S. **Bấm phím thật**: chỉ chạy khi máy rảnh; tự xóa ảnh nó tạo |
 | `sizes.ps1` | Chụp thanh và các bảng ở 100, 125, 200, 300 % và màn hình thấp |

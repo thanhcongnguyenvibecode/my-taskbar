@@ -4,6 +4,7 @@ pub mod apps;
 pub mod autostart;
 pub mod controls;
 pub mod drop;
+pub mod index;
 pub mod print;
 pub mod screenshot;
 pub mod start;
@@ -13,6 +14,8 @@ pub mod toasts;
 pub mod tray;
 pub mod verbs;
 pub mod winkey;
+
+use std::path::Path;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -36,10 +39,13 @@ pub fn open(target: &str) {
 
 /// The same with something to pass on.
 pub fn open_with(target: &str, arguments: &str) {
+    // Unpacked programs may look for their files in the folder they are started in.
+    let path = Path::new(target);
+    let folder = path.parent().filter(|_| path.is_absolute()).map(HSTRING::from).unwrap_or_default();
     let (target, arguments) = (HSTRING::from(target), HSTRING::from(arguments));
     std::thread::spawn(move || unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-        ShellExecuteW(None, None, &target, &arguments, None, SW_SHOWNORMAL);
+        ShellExecuteW(None, None, &target, &arguments, &folder, SW_SHOWNORMAL);
     });
 }
 
