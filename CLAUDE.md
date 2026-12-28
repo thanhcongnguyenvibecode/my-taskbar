@@ -148,6 +148,8 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Chương trình không có trong Start Menu (chỉ giải nén, như LK Magic) lấy từ chỉ mục Windows Search qua OLE DB (`system/index.rs`, ~50 ms, luồng nền), đọc cả danh sách
   một lần mỗi lần mở bảng rồi lọc trong bộ nhớ: đừng hỏi chỉ mục theo từng phím. Ổ đĩa hoặc thư mục không được Windows lập chỉ mục thì không có. Trong thư mục có tệp exe
   trùng tên thư mục thì chỉ tệp đó hiện, các exe khác là phần phụ (`choose`).
+- Âm lịch tự tính theo UTC+7 (`panel/lunar.rs`). Đừng thay bằng lịch của Windows: đó là lịch Trung Quốc (UTC+8), có năm lệch Tết (2007, 2030). Test đi từng ngày từ 1900 đến 2200:
+  điểm sóc thật có thể lệch gần một ngày so với chu kỳ đều, về cả hai phía.
 - Mở tệp phải kèm thư mục của nó (`open_with`): chương trình giải nén có thể tìm tệp của mình ở thư mục hiện hành.
 - Icon cho bảng Start xin đúng cỡ, không `BIGGERSIZEOK`: gần 200 icon cỡ 256 px sẽ vượt giới hạn RAM.
 - Phím Win: `system/winkey.rs` nuốt lần nhả phím, gửi Win + phím ảo 0xE8 (đã đăng ký hotkey) rồi mới nhả. Nhờ vậy Start gốc không mở và thanh được quyền
@@ -178,6 +180,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |
 | `start.ps1` | Chụp bảng Start: ghim, cuộn, tìm, menu chuột phải, menu nguồn. Chỉ chạy khi máy rảnh: mất tiêu điểm là bảng đóng |
 | `find.ps1` | Chụp bảng Start khi tìm chương trình ngoài Start Menu. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
+| `calendar.ps1` | Chụp lịch tháng này, tháng có Tết và tháng nhuận. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `winkey.ps1` | Phím Win mở / đóng bảng Start, Win+R vẫn nguyên. **Bấm phím thật** vài giây: chỉ chạy khi máy rảnh |
 | `screenshot.ps1` | Thanh có trong ảnh Win+PrtSc và Win+Shift+S. **Bấm phím thật**: chỉ chạy khi máy rảnh; tự xóa ảnh nó tạo |
 | `sizes.ps1` | Chụp thanh và các bảng ở 100, 125, 200, 300 % và màn hình thấp |

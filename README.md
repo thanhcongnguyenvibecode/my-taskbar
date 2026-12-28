@@ -16,7 +16,7 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 - **Nhiều màn hình:** mỗi màn hình có taskbar Windows thì có một thanh với Start, ứng dụng và đồng hồ. Bật / tắt trong Cài đặt Windows > Cá nhân hóa > Thanh tác vụ > Hiện thanh tác vụ trên mọi màn hình.
 - **Kéo tệp vào icon:** thả ngay để mở bằng ứng dụng đó, hoặc dừng nửa giây để cửa sổ của nó nổi lên rồi thả vào trong.
 - **Thông báo** của Windows và của Zalo hiện theo kiểu kính; bấm vào vẫn mở đúng nội dung như thông báo gốc. App tự vẽ thông báo khác: thêm vào `SELF_DRAWN` trong `src/system/toasts.rs`.
-- **Đồng hồ** mở lịch (cuộn để đổi tháng, có nút mở Thông báo của Windows).
+- **Đồng hồ** mở lịch có ngày âm dưới mỗi ngày; mùng 1 và rằm tô cam, `N` là tháng nhuận (cuộn để đổi tháng, có nút mở Thông báo của Windows).
 - **Pin** (máy không có pin: biểu tượng hai công tắc) mở trung tâm điều khiển. Bật / tắt ngay tại chỗ: Wi-Fi, Bluetooth, máy bay, phát Wi-Fi, ánh sáng ban đêm, âm lượng, độ sáng. Mở bảng hoặc trang của Windows: tiết kiệm pin, VPN, chiếu, truyền, chia sẻ, phụ đề, trợ năng, thiết bị âm thanh.
 - **Dưới cửa sổ lớn**, dải trống ở đáy màn hình mang màu nền của cửa sổ ở mép dưới (một màu phẳng, không phản chiếu), không lộ hình nền.
 - **Chuột phải vào chỗ trống:** về màn hình chính (chọn lần nữa để các cửa sổ trở lại), Cài đặt Windows, Task Manager, ẩn / hiện taskbar Windows, tự chạy cùng Windows, cập nhật.

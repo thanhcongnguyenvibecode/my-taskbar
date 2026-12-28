@@ -2,6 +2,7 @@
 //! a `View`: `start`, `calendar`, `control` or `menu`. A new pop-up only needs a new `View`.
 
 pub mod calendar;
+mod lunar;
 pub mod control;
 pub mod menu;
 pub mod preview;
