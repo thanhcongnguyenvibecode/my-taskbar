@@ -19,6 +19,11 @@ else{
  # one's glass has no picture.
  Patch 'src\bar\mod.rs' 'self.monitor = info.rcMonitor;' 'self.monitor = info.rcMonitor; if std::env::var_os("SIM_TWO").is_some() { let mid = (self.monitor.left + self.monitor.right) / 2; if self.main { self.monitor.left = mid } else { self.monitor.right = mid } }'
  Patch 'src\bar\all.rs' 'let want = taskbar::others();' 'let mut want = taskbar::others(); if std::env::var_os("SIM_TWO").is_some() { want.push((HWND::default(), self.all[0].mon)); }'
+ # FRAMES=<file>: first how many pictures of the desktop came in; on quitting, for every frame the microseconds since the one before (0 if nothing was moving in between) and those it took to draw (smooth.ps1).
+ Patch 'src\main.rs' 'mod window;' 'mod window; static FRAMES: std::sync::Mutex<Vec<(u128, u128)>> = std::sync::Mutex::new(vec![]); pub static PICTURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);'
+ Patch 'src\main.rs' 'bar.frame();' '{ let t = std::time::Instant::now(); let gap = LAST.lock().unwrap().replace(t).map_or(0, |l| (t - l).as_micros()); bar.frame(); FRAMES.lock().unwrap().push((gap, t.elapsed().as_micros())); if !bar.busy() { *LAST.lock().unwrap() = None; } }'
+ Patch 'src\main.rs' 'bar.end();' 'bar.end(); if let Some(f) = std::env::var_os("FRAMES") { let _ = std::fs::write(f, format!("{} pictures\n", PICTURES.load(std::sync::atomic::Ordering::SeqCst)) + &FRAMES.lock().unwrap().iter().map(|(g, w)| format!("{g} {w}\n")).collect::<String>()); }'
+ Patch 'src\render\capture.rs' 'self.publish(bg, r);' 'self.publish(bg, r); crate::PICTURES.fetch_add(1, SeqCst);'
  foreach($f in 'pub fn power() -> Option<(u32, bool)> {','pub fn brightness() -> Option<f32> {'){Patch 'src\system\controls.rs' $f ($f+' if std::env::var_os("SIM_PC").is_some() { return None; }')}
 }
 Push-Location $copy

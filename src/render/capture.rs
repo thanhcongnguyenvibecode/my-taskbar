@@ -1,8 +1,10 @@
 //! The live desktop behind our windows, through DXGI output duplication. Runs on its own thread, asleep while the
 //! desktop does not change.
 //!
-//! It has a Direct3D device of its own: waiting for the next frame and reading back lock the device they run on, for up
-//! to half a second, and the drawing must never wait for that. Pictures go over in a shared texture.
+//! It shares the Direct3D device with the drawing: one of its own costs 13 to 20 MB. Waiting for the next frame or for a
+//! read-back would lock the device, for up to half a second, and the drawing must never wait for that. So it never waits in
+//! there: it asks for a frame that is ready now, and sleeps outside, see `WAIT` and `settle`. Nor may it touch the state of
+//! the context: copies and mip chains only.
 
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
@@ -12,11 +14,10 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::*;
 
-use super::gpu::release_unused;
 use crate::system::screenshot;
 
 /// Posted to the bar when the backdrop changed.
@@ -28,6 +29,8 @@ const SLOW: Duration = Duration::from_millis(100);
 /// And while things move elsewhere on the screen only, for `CALM` already.
 const ELSEWHERE: Duration = Duration::from_millis(50);
 const CALM: Duration = Duration::from_secs(1);
+/// Without a new frame for so long, only a new duplication hands one out.
+const WAIT: Duration = Duration::from_millis(500);
 /// Mip level read back to tell whether the backdrop really changed: 1/64 of the pixels, a few KB.
 const SIG_MIP: u32 = 3;
 /// How far above their lower edge windows are asked for their colour: clear of their border line.
@@ -35,7 +38,7 @@ const ABOVE_EDGE: i32 = 4;
 
 #[derive(Clone)]
 pub struct Bg {
-    /// Half size, openable by other devices: the glass blurs it anyway, and it is a quarter of the memory and work.
+    /// Half size: the glass blurs it anyway, and it is a quarter of the memory and work.
     pub tex: ID3D11Texture2D,
     pub rect: RECT,
     /// Counts the different pictures copied into `tex`.
@@ -83,8 +86,30 @@ pub struct Capture {
     pub ready: isize,
 }
 
+/// Sleeps 2 ms. An ordinary sleep that short takes 15 ms, and the glass would see something new half as often.
+struct Nap(HANDLE);
+
+impl Nap {
+    fn new() -> Option<Nap> {
+        unsafe { CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0) }.ok().map(Nap)
+    }
+
+    /// Returns whether it did.
+    fn sleep(&self) -> bool {
+        // In units of 100 ns, negative: from now.
+        unsafe { SetWaitableTimer(self.0, &-20_000, 0, None, None, false).is_ok() && WaitForSingleObject(self.0, 100) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for Nap {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
 impl Capture {
     pub fn run(self) {
+        let nap = Nap::new();
         let mut dup: Option<IDXGIOutputDuplication> = None;
         let mut rect = RECT::default();
         let mut meta = Vec::new();
@@ -96,6 +121,7 @@ impl Capture {
         let mut done = false; // the one picture of `still` is taken: from then on only the edge matters
         let mut slow = false;
         let mut moved = Instant::now(); // when the picture last changed
+        let mut since = Instant::now(); // when the last frame came
         let at = unsafe { self.output.GetDesc() }.map(|d| d.DesktopCoordinates).unwrap_or_default();
         loop {
             {
@@ -118,6 +144,7 @@ impl Capture {
                 // On a screen that stands upright the picture comes lying down: there the glass does without.
                 let upright = |d: &IDXGIOutputDuplication| unsafe { d.GetDesc() }.Rotation.0 <= DXGI_MODE_ROTATION_IDENTITY.0;
                 dup = unsafe { self.output.DuplicateOutput(&self.dev) }.ok().filter(upright);
+                since = Instant::now();
                 if dup.is_none() {
                     // Secure desktop, mode change or no duplication here: the glass keeps its last image.
                     std::thread::sleep(Duration::from_secs(1));
@@ -131,14 +158,18 @@ impl Capture {
                 if std::mem::take(&mut held) {
                     let _ = d.ReleaseFrame();
                 }
-                d.AcquireNextFrame(500, &mut info, &mut res)
+                d.AcquireNextFrame(0, &mut info, &mut res)
             };
             match got {
-                Ok(()) => held = true,
+                Ok(()) => (held, since) = (true, Instant::now()),
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                    if !fresh {
-                        // Only a new duplication hands out an image while the desktop does not change.
+                    if !fresh && since.elapsed() > WAIT {
                         dup = None;
+                    }
+                    // While things move the next picture is a few milliseconds away.
+                    let soon = !fresh || !slow && moved.elapsed() <= CALM;
+                    if !soon || !nap.as_ref().is_some_and(Nap::sleep) {
+                        self.rest(pause(slow, moved), rect, edge, slow);
                     }
                     continue;
                 }
@@ -183,24 +214,18 @@ impl Capture {
                     done = self.still;
                 }
             }
-            // A new wish cuts the pause short.
-            let w = self.shared.wanted.lock().unwrap();
-            let pause = match slow {
-                true => SLOW,
-                false if moved.elapsed() > CALM => ELSEWHERE,
-                false => FRAME,
-            };
-            drop(self.shared.wake.wait_timeout_while(w, pause, |w| w.rect == rect && w.edge == edge && w.slow == slow && !w.paused && !w.stop));
+            self.rest(pause(slow, moved), rect, edge, slow);
         }
     }
 
+    /// Sleep for `time`, or until something other than this is wanted.
+    fn rest(&self, time: Duration, rect: RECT, edge: Option<i32>, slow: bool) {
+        let w = self.shared.wanted.lock().unwrap();
+        drop(self.shared.wake.wait_timeout_while(w, time, |w| w.rect == rect && w.edge == edge && w.slow == slow && !w.again && !w.paused && !w.stop));
+    }
+
     fn publish(&self, bg: Bg, changed: RECT) {
-        let new = bg.version == 1;
-        let old = self.shared.bg.lock().unwrap().replace(bg);
-        if new && old.is_some() {
-            drop(old);
-            release_unused(&self.dev, &self.ctx);
-        }
+        *self.shared.bg.lock().unwrap() = Some(bg);
         {
             let mut all = self.shared.changed.lock().unwrap();
             *all = if *all == RECT::default() { changed } else { union(*all, changed) };
@@ -284,7 +309,7 @@ impl Capture {
                         MiscFlags: 0,
                         ..desc
                     };
-                    let shared = D3D11_TEXTURE2D_DESC { Width: (desc.Width / 2).max(1), Height: (desc.Height / 2).max(1), MipLevels: 1, MiscFlags: D3D11_RESOURCE_MISC_SHARED.0 as u32, ..desc };
+                    let shared = D3D11_TEXTURE2D_DESC { Width: (desc.Width / 2).max(1), Height: (desc.Height / 2).max(1), MipLevels: 1, MiscFlags: 0, ..desc };
                     self.dev.CreateTexture2D(&desc, None, Some(&mut mips))?;
                     self.dev.CreateTexture2D(&shared, None, Some(&mut tex))?;
                     self.dev.CreateTexture2D(&small, None, Some(&mut sig))?;
@@ -308,6 +333,15 @@ impl Capture {
             self.ctx.Unmap(&bg.sig, 0);
             Ok((sig, bg))
         }
+    }
+}
+
+/// How long to sleep between two looks, `moved` being when the picture last changed.
+fn pause(slow: bool, moved: Instant) -> Duration {
+    match slow {
+        true => SLOW,
+        false if moved.elapsed() > CALM => ELSEWHERE,
+        false => FRAME,
     }
 }
 
@@ -370,6 +404,14 @@ mod tests {
         let row: Vec<u8> = (0..100).flat_map(|x| if (30..70).contains(&x) { [255, 255, 255 - x, 255] } else { [38, 37, 36, 255] }).collect();
         assert_eq!(most(&row), [36, 37, 38]);
         assert_eq!(most(&[]), [0; 3]);
+    }
+
+    #[test]
+    fn naps_are_short() {
+        let nap = Nap::new().unwrap();
+        let t = Instant::now();
+        assert!((0..20).all(|_| nap.sleep()));
+        assert!(t.elapsed() < Duration::from_millis(200), "{:?} for 20", t.elapsed());
     }
 
     #[test]

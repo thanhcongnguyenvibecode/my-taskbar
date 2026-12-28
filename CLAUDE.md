@@ -28,7 +28,7 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
-- RAM của 1.4.0 trên laptop thật (150 %, hai card).
+- Trên laptop thật (150 %, hai card): RAM từ 1.4.0, và độ mượt khi chụp nền dùng chung thiết bị (driver Intel là nơi từng bị khựng 435 ms). Chạy `smooth.ps1`.
 - Bấm icon của app nhiều cửa sổ thì hiện bảng xem trước (1.3.9): chưa thử tự động trên thanh thật.
 - Xem trước cửa sổ: hơn 8 cửa sổ; cửa sổ chạy quyền quản trị. Người dùng thấy lần hiện đầu hơi chậm, nhưng chấp nhận (24/12/2026).
 - Thanh trên màn hình phụ: mới thử bằng cách chia đôi một màn hình (`two.ps1`). Chưa thử màn hình thật: cắm / rút, khác tỉ lệ, màn hình bên trái (tọa độ âm), laptop hai card.
@@ -85,8 +85,10 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 ## Bẫy đã gặp, đừng làm lại
 
 **Đồ họa**
-- Luồng chụp nền phải có **thiết bị D3D riêng**. Dùng chung thì `AcquireNextFrame` và `Map` khóa luồng vẽ tới 435 ms (lịch bị khựng).
-- Hai thiết bị đó phải tạo với `PREVENT_INTERNAL_THREADING_OPTIMIZATIONS`; thiếu cờ này driver Intel ngốn thêm khoảng 20 MB mỗi thiết bị, vượt 100 MB.
+- Luồng chụp nền dùng **chung thiết bị D3D** với phần vẽ (riêng thì thêm 13 MB trên NVIDIA, khoảng 20 MB trên Intel), nên **không được chờ gì bên trong D3D**: `AcquireNextFrame` có thời gian chờ và `Map` khóa
+  luồng vẽ tới 435 ms (lịch bị khựng). Luôn gọi với 0 rồi ngủ ở ngoài (`Nap`, `rest`, `settle`). Cũng không đụng trạng thái của context (`ClearState`...): phần vẽ đang dùng nó.
+- Khi nền chuyển động phải ngủ bằng bộ hẹn giờ độ phân giải cao (`Nap`, 2 ms). Ngủ thường tối thiểu 15 ms, `DwmFlush` lỡ một nhịp: kính chỉ còn thấy hình mới bằng nửa tới hai phần ba trước.
+- Thiết bị phải tạo với `PREVENT_INTERNAL_THREADING_OPTIMIZATIONS`; thiếu cờ này driver Intel ngốn thêm khoảng 20 MB mỗi thiết bị, vượt 100 MB.
 - Đừng để `Map` chờ GPU: driver NVIDIA chờ bằng cách quay vòng, 6,5 ms cả một nhân cho mỗi khung (15 % CPU khi cuộn trang). `Capture::settle` ngủ tới khi GPU xong rồi mới đọc.
 - Bề mặt của bảng tạo lúc mở, bỏ lúc đóng, rồi gọi `trim` / `release_unused`; nếu không bộ nhớ không được trả.
 - Mỗi lần thanh vẽ, vùng đó lại bị báo "đã đổi". `capture.rs` so ảnh thu nhỏ để không tự vẽ lại mãi. Khung đầu tiên của duplication có thể rỗng (`LastPresentTime == 0`).
@@ -193,6 +195,8 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `start.ps1` | Chụp bảng Start: ghim, cuộn, tìm, menu chuột phải, menu nguồn. Chỉ chạy khi máy rảnh: mất tiêu điểm là bảng đóng |
 | `find.ps1` | Chụp bảng Start khi tìm tệp, thư mục, chương trình ngoài Start Menu, và RAM. `-Scale 1.5` như laptop, `-Exe` để so với bản khác. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `calendar.ps1` | Chụp lịch tháng này, tháng có Tết và tháng nhuận. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
+| `smooth.ps1` | Thời gian giữa các khung hình, số hình nền nhận được, RAM, CPU khi có sọc màu chạy sau kính. Tự chờ máy rảnh 45 giây. `start False`: ứng dụng ở trước giữ tiêu điểm, chạy lại |
+| `where.ps1` | RAM của thanh đang chạy nằm ở đâu: vùng nhớ, luồng, thư viện. Chỉ đọc |
 | `winkey.ps1` | Phím Win mở / đóng bảng Start, Win+R vẫn nguyên. **Bấm phím thật** vài giây: chỉ chạy khi máy rảnh |
 | `screenshot.ps1` | Thanh có trong ảnh Win+PrtSc và Win+Shift+S. **Bấm phím thật**: chỉ chạy khi máy rảnh; tự xóa ảnh nó tạo |
 | `sizes.ps1` | Chụp thanh và các bảng ở 100, 125, 200, 300 % và màn hình thấp |
@@ -218,5 +222,7 @@ Trên PC (RTX 3060, 59 Hz, 24/12/2026, sau `settle`): đứng yên hay cuộn tr
 Hai thanh thử trên một màn hình (`two.ps1`, `--still`, 24/12/2026): 86 MB so với 79 MB của một thanh; mở Start 92 MB, sau vài menu 98 MB. Màn hình thứ hai thật còn thêm ảnh nền của nó: đo lại khi có.
 Tìm tệp (`find.ps1`, PC, 28/12/2026, thanh / mở Start / sau 4 lần tìm, chưa kể 2 MB của tiến trình canh giữ): 74 / 80 / 87 MB, bản 1.3.11 là 81 / 88 / 91 MB. Giả lập 150 % trên PC: 83 / 95 / 103 MB, bản 1.3.11
 là 133 / 141 / 145 MB. Laptop thật (Intel, 150 %) chưa đo. Riêng phần tìm tệp giữ chưa tới 8 MB; phần còn lại chủ yếu là đồ họa.
-Với hình thu nhỏ (1.4.1, PC, 100 %): sau 4 lần tìm 92 MB, cộng 5 MB của tiến trình đọc (nghỉ sau 2 giây) và 2 MB canh giữ. Sát giới hạn: đo lại trước khi thêm gì vào bảng Start.
+Với hình thu nhỏ (1.4.1, PC, 100 %): sau 4 lần tìm 92 MB, cộng 5 MB của tiến trình đọc (nghỉ sau 2 giây) và 2 MB canh giữ. Sau khi bỏ thiết bị chụp nền riêng: 82 MB, tổng 88,5 MB.
+Độ mượt (`smooth.ps1`, PC, nền sọc chạy sau kính, 28/12/2026), trước / sau khi bỏ: đứng yên 61 / 48 MB, mở Start 75 / 60 MB; khung trễ quá 25 ms 1–4 / 0–2; hình nền nhận được 820 / 780. Trên máy này driver NVIDIA và thiết bị vẽ
+chiếm khoảng 37 MB, không cắt được. Gộp icon vào một ảnh lớn chỉ lợi nhiều nhất 5 MB: chưa làm.
 Khi đo: màn hình bật, con trỏ không nằm trên thanh (nhãn hiện ra thì kính phải vẽ theo nền), không ai chạm máy.

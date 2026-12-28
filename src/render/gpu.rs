@@ -1,5 +1,5 @@
 //! Direct3D 11 + DirectComposition renderer. Pixels of the live glass never leave the GPU:
-//! duplicated desktop -> shared texture -> mip chain -> one pixel shader -> swap chain.
+//! duplicated desktop -> texture -> mip chain -> one pixel shader -> swap chain.
 //! One `Gpu` serves every window; each window draws into its own `Surface`.
 
 use std::cell::{Cell, RefCell};
@@ -75,7 +75,6 @@ type Fold = Option<(i32, [f32; 3])>;
 /// The captured picture on the drawing device, with the mip chain the blur needs.
 struct Backdrop {
     of: Bg,
-    opened: ID3D11Texture2D,
     tex: ID3D11Texture2D,
     srv: ID3D11ShaderResourceView,
     rtv: ID3D11RenderTargetView,
@@ -177,6 +176,8 @@ impl Device {
             D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), FLAGS, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))?;
             let (dev, ctx) = (dev.unwrap(), ctx.unwrap());
 
+            // The capture threads use it too.
+            let _ = ctx.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
             let dxgi: IDXGIDevice1 = dev.cast()?;
             dxgi.SetMaximumFrameLatency(1)?;
             let factory: IDXGIFactory2 = adapter.GetParent()?;
@@ -232,11 +233,8 @@ impl Gpu {
         unsafe {
             let (adapter, output) = output_of(monitor)?;
             let device = Device::of(&adapter)?;
-            let (mut cap_dev, mut cap_ctx) = (None, None);
-            D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), FLAGS, None, D3D11_SDK_VERSION, Some(&mut cap_dev), None, Some(&mut cap_ctx))?;
-
             let shared = Arc::new(Shared::default());
-            let cap = Capture { dev: cap_dev.unwrap(), ctx: cap_ctx.unwrap(), output, shared: shared.clone(), notify: notify.0 as isize, still, ready: CreateEventW(None, false, false, None)?.0 as isize };
+            let cap = Capture { dev: device.dev.clone(), ctx: device.ctx.clone(), output, shared: shared.clone(), notify: notify.0 as isize, still, ready: CreateEventW(None, false, false, None)?.0 as isize };
             std::thread::spawn(move || cap.run());
 
             Ok(Gpu { device, shared, backdrop: RefCell::new(None), fold: Cell::new(None), stale: Cell::new(None) })
@@ -374,11 +372,9 @@ impl Gpu {
         let mut have = self.backdrop.borrow_mut();
         unsafe {
             if have.as_ref().is_none_or(|h| h.of.tex != bg.tex) {
-                let (mut opened, mut tex, mut srv, mut rtv) = (None, None, None, None);
-                self.dev.OpenSharedResource(bg.tex.cast::<IDXGIResource>()?.GetSharedHandle()?, &mut opened)?;
-                let opened: ID3D11Texture2D = opened.unwrap();
+                let (mut tex, mut srv, mut rtv) = (None, None, None);
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
-                opened.GetDesc(&mut desc);
+                bg.tex.GetDesc(&mut desc);
                 (desc.MipLevels, desc.MiscFlags) = (4, D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32);
                 self.dev.CreateTexture2D(&desc, None, Some(&mut tex))?;
                 let tex = tex.unwrap();
@@ -387,7 +383,7 @@ impl Gpu {
                 let mut of = bg.clone();
                 of.version = 0; // nothing copied yet
                 let replaced = have.take().is_some();
-                *have = Some(Backdrop { of, opened, tex, srv: srv.unwrap(), rtv: rtv.unwrap(), fold: None });
+                *have = Some(Backdrop { of, tex, srv: srv.unwrap(), rtv: rtv.unwrap(), fold: None });
                 if replaced {
                     release_unused(&self.dev, &self.ctx);
                 }
@@ -395,7 +391,7 @@ impl Gpu {
             let h = have.as_mut().unwrap();
             if h.of.version != bg.version || h.fold != self.fold.get() {
                 (h.of.version, h.fold) = (bg.version, self.fold.get());
-                self.ctx.CopySubresourceRegion(&h.tex, 0, 0, 0, 0, &h.opened, 0, None);
+                self.ctx.CopySubresourceRegion(&h.tex, 0, 0, 0, 0, &h.of.tex, 0, None);
                 if let Some((y, [r, g, b])) = h.fold {
                     let (right, bottom) = ((bg.rect.right - bg.rect.left) / 2, (bg.rect.bottom - bg.rect.top) / 2);
                     // Also over the window's own border line.
