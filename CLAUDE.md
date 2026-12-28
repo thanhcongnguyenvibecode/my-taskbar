@@ -28,6 +28,7 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
+- RAM của 1.4.0 trên laptop thật (150 %, hai card).
 - Bấm icon của app nhiều cửa sổ thì hiện bảng xem trước (1.3.9): chưa thử tự động trên thanh thật.
 - Xem trước cửa sổ: hơn 8 cửa sổ; cửa sổ chạy quyền quản trị. Người dùng thấy lần hiện đầu hơi chậm, nhưng chấp nhận (24/12/2026).
 - Thanh trên màn hình phụ: mới thử bằng cách chia đôi một màn hình (`two.ps1`). Chưa thử màn hình thật: cắm / rút, khác tỉ lệ, màn hình bên trái (tọa độ âm), laptop hai card.
@@ -151,6 +152,7 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Chương trình không có trong Start Menu (chỉ giải nén, như LK Magic) lấy từ chỉ mục Windows Search qua OLE DB (`system/index.rs`, ~50 ms, luồng nền), đọc cả danh sách
   một lần mỗi lần mở bảng rồi lọc trong bộ nhớ: đừng hỏi chỉ mục theo từng phím. Ổ đĩa hoặc thư mục không được Windows lập chỉ mục thì không có. Trong thư mục có tệp exe
   trùng tên thư mục thì chỉ tệp đó hiện, các exe khác là phần phụ (`choose`).
+- Người dùng chỉ cần tìm tệp trong Downloads (28/12/2026), đã có sẵn trong chỉ mục. Đừng thêm ổ D (578.000 tệp, phần lớn là đệm của Zalo) hay ổ G (Google Drive) vào chỉ mục Windows.
 - Tìm tệp (`system/find.rs`): `CONTAINS` theo đầu từ trước (7–40 ms, tự bỏ dấu, `d` = `đ`), rồi `LIKE` cho chữ nằm giữa từ khi mỗi từ có từ 3 chữ (chữ ngắn hơn thì `LIKE` mất tới 450 ms).
   Câu hỏi cũ bị bỏ ngay khi có phím mới. Kết quả luôn nối vào **dưới** những gì đã hiện, để không có gì chạy khỏi con trỏ. Loại thư mục rác bằng `NOT SCOPE` ngay trong câu hỏi.
 - Icon cho thanh và bảng Start đọc ở tiến trình riêng: shell giữ mọi icon đã đọc tới khi tiến trình kết thúc, cỡ trên 48 px thì giữ bản 256x256 (tỉ lệ 150 %: 44 MB cho 200 ứng dụng).
