@@ -765,10 +765,15 @@ impl Bar {
         // Any click on the bar closes the open panel; on the panel's own button that is all it does.
         let open = self.panel.owner();
         self.close_panel();
+        let app = self.hit().and_then(|k| if let Kind::App(i) = k { Some(self.apps.get(i)?.id.clone()) } else { None });
+        // The mouse was on the icon long enough to open what this click asks for: leave it.
+        if button == WM_LBUTTONUP && self.preview.owner().is_some() && self.peek == app && self.peeked.len() > 1 {
+            return;
+        }
         self.close_preview();
         self.asked_here = None;
         // Not again until the mouse has been elsewhere.
-        self.peek = self.hit().and_then(|k| if let Kind::App(i) = k { Some(self.apps.get(i)?.id.clone()) } else { None });
+        self.peek = app;
         match (self.hit(), button) {
             (Some(Kind::Tray(i)), _) => {
                 if let Some((icon, _)) = self.tray.get(i) {
@@ -1045,9 +1050,9 @@ impl Bar {
         match (w.as_slice(), front) {
             ([], _) => self.launch(i),
             ([one], true) => self.out.push(Cross::Minimize(*one)),
-            // Windows are front-most first, so taking the last one walks through all of them.
-            ([.., last], true) => self.out.push(Cross::Bring(*last)),
-            ([first, ..], false) => self.out.push(Cross::Bring(*first)),
+            ([one], false) => self.out.push(Cross::Bring(*one)),
+            // Which one is for the user to say.
+            _ => self.open_preview(),
         }
     }
 
