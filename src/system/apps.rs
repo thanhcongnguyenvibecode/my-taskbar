@@ -18,6 +18,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
+use super::icons::Icons;
 use super::tray::Image;
 
 /// Posted to the bar when `loaded` has something.
@@ -349,14 +350,12 @@ pub fn load_icons(bar: HWND, apps: &mut [App], px: i32) {
     let bar = bar.0 as isize;
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let wic = CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER);
+        let mut icons = Icons::new(px, true);
         for (id, sources) in all {
-            let read = |wic| sources.iter().filter(|s| !s.is_empty()).find_map(|s| pixels(&shell_picture(wic, s, px, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)?));
-            let image = wic.as_ref().ok().and_then(read);
+            let image = sources.iter().filter(|s| !s.is_empty()).find_map(|s| icons.read(s));
             LOADED.lock().unwrap().push((bar, (id, px, image)));
             let _ = PostMessageW(Some(HWND(bar as _)), WM_ICONS, WPARAM(0), LPARAM(0));
         }
-        drop(wic);
         CoUninitialize();
     });
 }

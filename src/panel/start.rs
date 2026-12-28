@@ -2,11 +2,12 @@
 //! and power. Whatever the state, `arrange` lays everything out as `Piece`s; painting, clicks and arrows only use those.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -16,6 +17,7 @@ use super::{Outcome, View};
 use crate::bar::action::Action;
 use crate::render::gpu;
 use crate::render::ui::{Align, Font, Ui, rect};
+use crate::system::find::{self, Finder, Found};
 use crate::system::start::{self, Entry, GROUPS, Lists};
 
 const PAD: f32 = 32.0;
@@ -78,6 +80,8 @@ struct Piece {
 pub struct Start {
     lists: Lists,
     query: String,
+    finder: Finder,
+    found: Found,
     /// All of `query` is selected: what is typed next replaces it.
     selected: bool,
     all_pins: bool,
@@ -96,8 +100,9 @@ pub struct Start {
 }
 
 impl Start {
-    pub fn new() -> Start {
-        let mut s = Start { lists: start::lists(), query: String::new(), selected: false, all_pins: false, all_recent: false, listing: false, group: None, pieces: vec![], height: 0.0, top: 0.0, turned: None, icons: Default::default() };
+    /// `px`: size of the icons.
+    pub fn new(bar: HWND, px: i32) -> Start {
+        let mut s = Start { lists: start::lists(), query: String::new(), finder: Finder::new(bar, px), found: Found::default(), selected: false, all_pins: false, all_recent: false, listing: false, group: None, pieces: vec![], height: 0.0, top: 0.0, turned: None, icons: Default::default() };
         s.arrange();
         s
     }
@@ -114,15 +119,18 @@ impl Start {
             // Below the apps, however well they match: many are installers and tools.
             let mut others: Vec<_> = l.others.iter().filter_map(|e| Some((start::rank(&e.name, q)?, e))).collect();
             others.sort_by_key(|f| f.0);
+            let folder = |e: &Entry| Path::new(&e.launch).parent().map(|p| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()).unwrap_or_default();
             if !others.is_empty() {
-                let folder = |e: &Entry| Path::new(&e.launch).parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
                 out.head("Chương trình khác", None);
                 out.recent(others.into_iter().take(OTHERS).map(|(_, e)| (e.clone(), folder(e))).collect());
             }
-            let shown = |path: &str| l.others.iter().any(|e| e.launch == path);
-            let files: Vec<_> = l.recent.iter().filter(|r| r.1.is_some() && !shown(&r.0.launch) && start::rank(&r.0.name, q).is_some()).map(recent).collect();
+            // Files used lately are known at once. The rest comes from the index a moment later, below them, so that nothing
+            // moves away from under the mouse. Until then what was found for the letters before is narrowed down.
+            let mut had: HashSet<&str> = l.others.iter().map(|e| e.launch.as_str()).collect();
+            let mut files: Vec<_> = l.recent.iter().filter(|r| r.1.is_some() && start::rank(&r.0.name, q).is_some() && had.insert(&r.0.launch)).map(recent).collect();
+            files.extend(self.found.files.iter().filter(|e| start::rank(&e.name, q).is_some() && had.insert(&e.launch)).map(|e| (e.clone(), folder(e))));
             if !files.is_empty() {
-                out.head("Tệp gần đây", None);
+                out.head("Tệp và thư mục", None);
                 out.recent(files);
             }
             // Without apps the first line is what Enter opens, so the title goes after it in the list, not on screen.
@@ -189,6 +197,10 @@ impl Start {
         let mut icons = self.icons.borrow_mut();
         if !icons.contains_key(&e.launch) {
             let i = e.icon.get()?.as_ref()?;
+            // Every search brings other files.
+            if icons.len() >= 300 {
+                icons.clear();
+            }
             icons.insert(e.launch.clone(), gpu::bitmap(ui.c, i.w, i.h, &i.px).ok()?.cast().ok()?);
         }
         icons.get(&e.launch).cloned()
@@ -324,7 +336,7 @@ impl View for Start {
         ui.text("\u{E721}", Font::Glyph, Align::Center, rect(PAD + 10.0, 18.0, 28.0, SEARCH));
         let hint = self.query.is_empty();
         ui.ink(if hint { 0.55 } else { 0.95 });
-        let text = if hint { "Tìm ứng dụng và tệp gần đây" } else { &format!("{}|", self.query) };
+        let text = if hint { "Tìm ứng dụng, tệp và thư mục" } else { &format!("{}|", self.query) };
         let at = rect(PAD + 46.0, 18.0, INNER - 64.0, SEARCH);
         if self.selected {
             ui.selected(&self.query, Font::Body, at);
@@ -334,7 +346,12 @@ impl View for Start {
 
         if self.pieces.is_empty() {
             ui.ink(0.6);
-            let text = if self.lists.all.is_empty() { "Đang đọc danh sách ứng dụng…" } else { "Không tìm thấy" };
+            let text = match () {
+                _ if self.lists.all.is_empty() => "Đang đọc danh sách ứng dụng…",
+                // Too short a wait to say so.
+                _ if self.found.query != self.query.trim() => "",
+                _ => "Không tìm thấy",
+            };
             ui.text(text, Font::Body, Align::Center, rect(PAD, TOP, INNER, BODY));
         }
         let top = self.top - self.left();
@@ -420,6 +437,7 @@ impl View for Start {
             _ => {}
         }
         (self.top, self.turned) = (0.0, None);
+        self.finder.ask(self.query.trim());
         self.arrange();
         true
     }
@@ -446,7 +464,7 @@ impl View for Start {
     }
 
     fn refresh(&mut self) {
-        self.lists = start::lists();
+        (self.lists, self.found) = (start::lists(), find::found());
         self.arrange();
     }
 
@@ -461,7 +479,7 @@ mod tests {
 
     #[test]
     fn ctrl_a_selects_what_was_typed() {
-        let mut s = Start::new();
+        let mut s = Start::new(HWND::default(), 36);
         assert!(!s.typed('\u{1}'), "nothing to select");
         let mut after = |keys: &str| {
             s.query.clear();

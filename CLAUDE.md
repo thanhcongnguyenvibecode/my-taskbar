@@ -67,6 +67,7 @@ gọi `Bars::handle`, rồi `Bars::frame` nếu có gì cần vẽ. Không có g
 | `WM_ICONS` (+10) | `system/apps.rs` | Đọc xong icon của ứng dụng |
 | `WM_SWEEP` (+12) | `system/winkey.rs` | Vừa nhấn Win+D / M / Down, phím đang bị giữ lại |
 | `WM_SCREENS` (+13) | `system/taskbar.rs` | Explorer vừa hiện taskbar trên một màn hình phụ |
+| `WM_FOUND` (+14) | `system/find.rs` | Có kết quả tìm tệp, hoặc icon của chúng (luồng chỉ sống khi bảng Start mở) |
 | `WM_VERBS` (+11) | `system/verbs.rs` | Shell đã trả lời chuột phải trên một ứng dụng của bảng Start có những lệnh gì |
 
 Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (Start / lịch / điều khiển / menu,
@@ -74,6 +75,8 @@ nhận tiêu điểm), `popup` (menu cạnh bảng Start, không lấy tiêu đi
 `sky` (`bar/flight.rs`: chỉ hiện trong lúc cửa sổ bị hút vào / chui ra khỏi icon, nằm ngay sau `view`, chuột đi xuyên qua; đoạn trong thanh do chính thanh vẽ, trên kính và dưới icon).
 
 Tiến trình thứ hai, `my-taskbar.exe --guard <pid>`, chờ thanh kết thúc theo bất kỳ cách nào rồi hiện lại taskbar Windows và thông báo gốc.
+
+Tiến trình thứ ba, `--icons <cỡ>`, đọc icon cho thanh và bảng Start (`system/icons.rs`) và chỉ sống trong lúc đọc.
 
 Muốn thêm: bảng mới → một `View` trong `src/panel/`; việc mới cho menu → một `Action`; nút trong trung tâm điều khiển → `ROUNDS` trong `panel/control.rs`,
 và nếu bật tắt được thì thêm `Command` + `State` trong `system/controls.rs`.
@@ -148,6 +151,10 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Chương trình không có trong Start Menu (chỉ giải nén, như LK Magic) lấy từ chỉ mục Windows Search qua OLE DB (`system/index.rs`, ~50 ms, luồng nền), đọc cả danh sách
   một lần mỗi lần mở bảng rồi lọc trong bộ nhớ: đừng hỏi chỉ mục theo từng phím. Ổ đĩa hoặc thư mục không được Windows lập chỉ mục thì không có. Trong thư mục có tệp exe
   trùng tên thư mục thì chỉ tệp đó hiện, các exe khác là phần phụ (`choose`).
+- Tìm tệp (`system/find.rs`): `CONTAINS` theo đầu từ trước (7–40 ms, tự bỏ dấu, `d` = `đ`), rồi `LIKE` cho chữ nằm giữa từ khi mỗi từ có từ 3 chữ (chữ ngắn hơn thì `LIKE` mất tới 450 ms).
+  Câu hỏi cũ bị bỏ ngay khi có phím mới. Kết quả luôn nối vào **dưới** những gì đã hiện, để không có gì chạy khỏi con trỏ. Loại thư mục rác bằng `NOT SCOPE` ngay trong câu hỏi.
+- Icon cho thanh và bảng Start đọc ở tiến trình riêng: shell giữ mọi icon đã đọc tới khi tiến trình kết thúc, cỡ trên 48 px thì giữ bản 256x256 (tỉ lệ 150 %: 44 MB cho 200 ứng dụng).
+  `IImageList2::DiscardImages` không trả lại bộ nhớ (đã thử). Ý tưởng từ `fursonek/smooth` (GPL-3.0: chỉ học ý tưởng, không chép mã).
 - Âm lịch tự tính theo UTC+7 (`panel/lunar.rs`). Đừng thay bằng lịch của Windows: đó là lịch Trung Quốc (UTC+8), có năm lệch Tết (2007, 2030). Test đi từng ngày từ 1900 đến 2200:
   điểm sóc thật có thể lệch gần một ngày so với chu kỳ đều, về cả hai phía.
 - Mở tệp phải kèm thư mục của nó (`open_with`): chương trình giải nén có thể tìm tệp của mình ở thư mục hiện hành.
@@ -179,7 +186,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 |---|---|
 | `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |
 | `start.ps1` | Chụp bảng Start: ghim, cuộn, tìm, menu chuột phải, menu nguồn. Chỉ chạy khi máy rảnh: mất tiêu điểm là bảng đóng |
-| `find.ps1` | Chụp bảng Start khi tìm chương trình ngoài Start Menu. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
+| `find.ps1` | Chụp bảng Start khi tìm tệp, thư mục, chương trình ngoài Start Menu, và RAM. `-Scale 1.5` như laptop, `-Exe` để so với bản khác. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `calendar.ps1` | Chụp lịch tháng này, tháng có Tết và tháng nhuận. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `winkey.ps1` | Phím Win mở / đóng bảng Start, Win+R vẫn nguyên. **Bấm phím thật** vài giây: chỉ chạy khi máy rảnh |
 | `screenshot.ps1` | Thanh có trong ảnh Win+PrtSc và Win+Shift+S. **Bấm phím thật**: chỉ chạy khi máy rảnh; tự xóa ảnh nó tạo |
@@ -204,4 +211,6 @@ nội dung chuyển động ngay sau thanh (kính phải vẽ lại);
 chuyển tháng khoảng 165 khung/giây.
 Trên PC (RTX 3060, 59 Hz, 24/12/2026, sau `settle`): đứng yên hay cuộn trang đều dưới 1 % một nhân, RAM riêng 66–67 MB, bảng Start hiện sau 30–80 ms.
 Hai thanh thử trên một màn hình (`two.ps1`, `--still`, 24/12/2026): 86 MB so với 79 MB của một thanh; mở Start 92 MB, sau vài menu 98 MB. Màn hình thứ hai thật còn thêm ảnh nền của nó: đo lại khi có.
+Tìm tệp (`find.ps1`, PC, 28/12/2026, thanh / mở Start / sau 4 lần tìm, chưa kể 2 MB của tiến trình canh giữ): 74 / 80 / 87 MB, bản 1.3.11 là 81 / 88 / 91 MB. Giả lập 150 % trên PC: 83 / 95 / 103 MB, bản 1.3.11
+là 133 / 141 / 145 MB. Laptop thật (Intel, 150 %) chưa đo. Riêng phần tìm tệp giữ chưa tới 8 MB; phần còn lại chủ yếu là đồ họa.
 Khi đo: màn hình bật, con trỏ không nằm trên thanh (nhãn hiện ra thì kính phải vẽ theo nền), không ai chạm máy.

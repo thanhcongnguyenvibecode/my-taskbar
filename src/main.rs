@@ -30,6 +30,10 @@ fn main() {
     let name = std::env::current_exe().ok().and_then(|p| Some(p.file_stem()?.to_string_lossy().to_lowercase())).unwrap_or_default();
     let done = match args.first().map(String::as_str) {
         Some("--guard") => return taskbar::guard(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0)),
+        Some(system::icons::FLAG) => {
+            let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+            return system::icons::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(48), has("bigger"));
+        }
         Some("--install") => setup::install(),
         Some("--uninstall") => setup::uninstall(has("--quiet")),
         // The installer is this same exe under another name.

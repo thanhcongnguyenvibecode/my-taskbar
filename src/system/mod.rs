@@ -4,6 +4,8 @@ pub mod apps;
 pub mod autostart;
 pub mod controls;
 pub mod drop;
+pub mod find;
+pub mod icons;
 pub mod index;
 pub mod print;
 pub mod screenshot;

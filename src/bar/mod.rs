@@ -46,6 +46,7 @@ use crate::system::apps::{self, App, Icon, Ident, WM_ICONS};
 use crate::system::controls::WM_CONTROLS;
 use crate::system::drop::{self, WM_DRAG};
 use crate::system::screenshot::{self, WM_SHOT};
+use crate::system::find::WM_FOUND;
 use crate::system::start::{self as entries, WM_ENTRIES};
 use crate::system::toasts::{self, WM_TOASTS};
 use crate::system::tray::{self, WM_TRAY};
@@ -815,7 +816,7 @@ impl Bar {
     fn open_start(&mut self) {
         self.close_preview();
         entries::refresh(self.input, self.start_px());
-        self.open_at(self.middle(), true, Box::new(Start::new()), START);
+        self.open_at(self.middle(), true, Box::new(Start::new(self.input, self.start_px())), START);
     }
 
     /// Size of the icons in the Start panel.
@@ -1278,7 +1279,7 @@ impl Bar {
                 }
                 self.dirty = true;
             }
-            WM_ENTRIES => self.panel.refresh(),
+            WM_ENTRIES | WM_FOUND => self.panel.refresh(),
             WM_VERBS => {
                 // Not the answer to an earlier question.
                 let Some(o) = verbs::answer() else { return };

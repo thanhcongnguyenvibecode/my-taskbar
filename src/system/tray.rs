@@ -26,7 +26,7 @@ const NIM_SETVERSION: u32 = 4;
 const NIN_SELECT: u32 = WM_USER;
 
 /// Premultiplied BGRA.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Image {
     pub w: u32,
     pub h: u32,

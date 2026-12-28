@@ -19,12 +19,13 @@ use windows::Win32::Security::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::Shell::{SIIGBF_ICONONLY, StrCmpLogicalW};
+use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::*;
 
 use super::index;
-use super::apps::{display_name, installed_apps, link_target, pixels, shell_picture};
+use super::apps::{display_name, installed_apps, link_target, pixels};
+use super::icons::{Icons, tidy_memory};
 use super::tray::Image;
 
 /// The lists or some icon in them changed.
@@ -82,6 +83,7 @@ pub fn refresh(bar: HWND, px: i32) {
             });
             CoUninitialize();
         }
+        tidy_memory();
         BUSY.store(false, SeqCst);
     });
 }
@@ -118,16 +120,15 @@ fn read(px: i32, changed: impl Fn()) {
     KNOWN.lock().unwrap().others = others.clone();
     changed();
 
-    let Ok(wic) = (unsafe { CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }) else { return };
     if let Some(u) = user {
-        u.icon.get_or_init(|| avatar(&wic, px));
+        u.icon.get_or_init(|| avatar(px));
     }
+    let mut icons = Icons::new(px, false);
     // What is in sight at first comes first.
     let pins = lists().pins.unwrap_or_default();
     let pinned = all.iter().filter(|e| pins.contains(&e.launch));
     for e in pinned.chain(recent.iter().map(|r| &r.0)).chain(&all).chain(&others).filter(|e| e.icon.get().is_none()) {
-        // No bigger than asked: there are hundreds of them.
-        let _ = e.icon.set(shell_picture(&wic, &e.launch, px, SIIGBF_ICONONLY).and_then(|p| pixels(&p)));
+        let _ = e.icon.set(icons.read(&e.launch));
         changed();
     }
 }
@@ -267,8 +268,9 @@ pub fn ago(t: Duration) -> String {
 }
 
 /// The picture of the user's account.
-fn avatar(wic: &IWICImagingFactory, px: i32) -> Option<Image> {
+fn avatar(px: i32) -> Option<Image> {
     unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
         let mut user = [0u64; 32]; // TOKEN_USER and the SID it points to
@@ -306,8 +308,20 @@ impl PartialOrd for Logical {
     }
 }
 
+/// The words in what was typed, without anything between them.
+pub fn words(query: &str) -> Vec<&str> {
+    // Marks can come as characters of their own.
+    query.split(|c: char| !c.is_alphanumeric() && !('\u{300}'..='\u{36f}').contains(&c)).filter(|w| !w.is_empty()).collect()
+}
+
 /// How well `name` answers `query`, 0 being best; `None` if it does not. Case and Vietnamese marks do not matter.
 pub fn rank(name: &str, query: &str) -> Option<u8> {
+    let words = words(query);
+    // Several words can also be in another order, or apart.
+    rank_of(name, query).or_else(|| (words.len() > 1 && words.iter().all(|w| rank_of(name, w).is_some())).then_some(3))
+}
+
+fn rank_of(name: &str, query: &str) -> Option<u8> {
     // To Windows this one is a letter of its own, not a marked d.
     let wide = |t: &str| t.replace(['đ', 'Đ'], "d").encode_utf16().collect::<Vec<_>>();
     let (name, query) = (wide(name), wide(query));
@@ -332,6 +346,9 @@ mod tests {
         assert_eq!(rank("Ứng dụng", "ung"), Some(0));
         assert_eq!(rank("Notepad", "pad"), Some(2));
         assert_eq!(rank("Notepad", "word"), None);
+        assert_eq!(rank("BÁO CÁO TIKTOK NĂM 2025.xlsx", "tiktok bao"), Some(3));
+        assert_eq!(rank("BÁO CÁO TIKTOK NĂM 2025.xlsx", "tiktok thang"), None);
+        assert_eq!(rank("Calculator", "c++"), None);
     }
 
     #[test]

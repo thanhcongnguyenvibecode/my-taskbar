@@ -1,5 +1,5 @@
-//! Programs that are in no Start menu, such as those only unpacked into a folder: found, like Windows' own Start finds
-//! them, in the index of Windows Search. The whole list is read at once, so that searching it while typing needs no waiting.
+//! The index of Windows Search: asking it, and the programs in it that are in no Start menu, such as those only unpacked into
+//! a folder. Those are read all at once, so that searching them while typing needs no waiting. For files see `find`.
 
 use std::path::{Path, PathBuf};
 
@@ -25,54 +25,95 @@ pub fn programs() -> Result<Vec<PathBuf>> {
 
 /// All programs and shortcuts in the index.
 fn indexed() -> Result<Vec<PathBuf>> {
-    #[repr(C)]
-    struct Row {
-        status: u32,
-        url: [u16; 1024],
-    }
-    // Not `System.ItemPathDisplay`: that can have translated folder names in it.
-    let sql = w!("SELECT System.ItemUrl FROM SystemIndex WHERE SCOPE='file:' AND (System.FileExtension='.exe' OR System.FileExtension='.lnk')");
-    unsafe {
-        let source: IDBInitialize = CoCreateInstance(&COLLATOR, None, CLSCTX_INPROC_SERVER)?;
-        source.Initialize()?;
-        let session: IDBCreateCommand = source.cast::<IDBCreateSession>()?.CreateSession(None, &IDBCreateCommand::IID)?.cast()?;
-        let command: ICommandText = session.CreateCommand(None, &ICommandText::IID)?.cast()?;
-        command.SetCommandText(&DBGUID_DEFAULT, sql)?;
-        let mut rows = None;
-        command.Execute(None, &IRowset::IID, None, None, Some(&mut rows))?;
-        let rows: IRowset = rows.ok_or_else(Error::empty)?.cast()?;
+    let mut all = vec![];
+    Index::open()?.paths("SELECT System.ItemUrl FROM SystemIndex WHERE SCOPE='file:' AND (System.FileExtension='.exe' OR System.FileExtension='.lnk')", |p| {
+        all.push(p);
+        true
+    })?;
+    Ok(all)
+}
 
-        let accessor: IAccessor = rows.cast()?;
-        let column = DBBINDING {
-            iOrdinal: 1,
-            obValue: std::mem::offset_of!(Row, url),
-            obStatus: std::mem::offset_of!(Row, status),
-            dwPart: (DBPART_VALUE.0 | DBPART_STATUS.0) as u32,
-            cbMaxLen: size_of::<[u16; 1024]>(),
-            wType: DBTYPE_WSTR.0 as u16,
-            ..Default::default()
-        };
-        let mut how = HACCESSOR::default();
-        accessor.CreateAccessor(DBACCESSOR_ROWDATA.0 as u32, 1, &column, size_of::<Row>(), &mut how, None)?;
+/// A connection to the index, to be used on the thread that opened it.
+pub struct Index {
+    session: IDBCreateCommand,
+    _source: IDBInitialize,
+}
 
-        let mut all = vec![];
-        let mut row = Row { status: 0, url: [0; 1024] };
-        loop {
-            let (mut handle, mut got) = (0usize, 0);
-            rows.GetNextRows(0, 0, &mut got, &mut [&mut handle])?;
-            if got == 0 {
-                break;
-            }
-            let read = rows.GetData(handle, how, &mut row as *mut Row as _);
-            rows.ReleaseRows(1, &handle, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut())?;
-            if read.is_ok() && row.status == DBSTATUS_S_OK.0 as u32 {
-                let end = row.url.iter().position(|c| *c == 0).unwrap_or(row.url.len());
-                all.extend(local_path(&String::from_utf16_lossy(&row.url[..end])));
-            }
+impl Index {
+    pub fn open() -> Result<Index> {
+        unsafe {
+            let source: IDBInitialize = CoCreateInstance(&COLLATOR, None, CLSCTX_INPROC_SERVER)?;
+            source.Initialize()?;
+            let session = source.cast::<IDBCreateSession>()?.CreateSession(None, &IDBCreateCommand::IID)?.cast()?;
+            Ok(Index { session, _source: source })
         }
-        let _ = accessor.ReleaseAccessor(how, None);
-        Ok(all)
     }
+
+    /// Hands `each` the answers to `sql` until it returns false. Its only column has to be `System.ItemUrl`, not
+    /// `System.ItemPathDisplay`: that can have translated folder names in it.
+    pub fn paths(&self, sql: &str, mut each: impl FnMut(PathBuf) -> bool) -> Result<()> {
+        #[repr(C)]
+        struct Row {
+            status: u32,
+            url: [u16; 1024],
+        }
+        unsafe {
+            let command: ICommandText = self.session.CreateCommand(None, &ICommandText::IID)?.cast()?;
+            command.SetCommandText(&DBGUID_DEFAULT, &HSTRING::from(sql))?;
+            let mut rows = None;
+            command.Execute(None, &IRowset::IID, None, None, Some(&mut rows))?;
+            let rows: IRowset = rows.ok_or_else(Error::empty)?.cast()?;
+
+            let accessor: IAccessor = rows.cast()?;
+            let column = DBBINDING {
+                iOrdinal: 1,
+                obValue: std::mem::offset_of!(Row, url),
+                obStatus: std::mem::offset_of!(Row, status),
+                dwPart: (DBPART_VALUE.0 | DBPART_STATUS.0) as u32,
+                cbMaxLen: size_of::<[u16; 1024]>(),
+                wType: DBTYPE_WSTR.0 as u16,
+                ..Default::default()
+            };
+            let mut how = HACCESSOR::default();
+            accessor.CreateAccessor(DBACCESSOR_ROWDATA.0 as u32, 1, &column, size_of::<Row>(), &mut how, None)?;
+
+            let mut row = Row { status: 0, url: [0; 1024] };
+            loop {
+                let (mut handle, mut got) = (0usize, 0);
+                rows.GetNextRows(0, 0, &mut got, &mut [&mut handle])?;
+                if got == 0 {
+                    break;
+                }
+                let read = rows.GetData(handle, how, &mut row as *mut Row as _);
+                rows.ReleaseRows(1, &handle, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut())?;
+                if read.is_ok() && row.status == DBSTATUS_S_OK.0 as u32 {
+                    let end = row.url.iter().position(|c| *c == 0).unwrap_or(row.url.len());
+                    if local_path(&String::from_utf16_lossy(&row.url[..end])).is_some_and(|p| !each(p)) {
+                        break;
+                    }
+                }
+            }
+            let _ = accessor.ReleaseAccessor(how, None);
+            Ok(())
+        }
+    }
+}
+
+/// Not something of another user, nor what programs keep for themselves.
+pub fn own(path: &Path, home: &Path) -> bool {
+    let users = home.parent().unwrap_or(home);
+    let mine = !path.starts_with(users) || path.starts_with(home) || path.starts_with(users.join("Public"));
+    mine && !path.components().any(|c| {
+        let c = c.as_os_str().to_string_lossy().to_lowercase();
+        c.starts_with('.') || ["appdata", "node_modules", "start menu", "$recycle.bin"].contains(&c.as_str())
+    })
+}
+
+/// Most of what is not `own`, as conditions: the index leaves it out faster than we can.
+pub fn scopes_of_others(home: &Path) -> String {
+    let folders = |of: &Path| std::fs::read_dir(of).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let all = home.parent().map(folders).unwrap_or_default().into_iter().chain(folders(home)).filter(|p| p != home && !own(p, home) && p.is_dir());
+    all.map(|p| format!(" AND NOT SCOPE='file:{}'", p.to_string_lossy().replace('\\', "/").replace('\'', "''"))).collect()
 }
 
 /// `file:C:/Folder/a.exe`, as the index has it. Nothing on a server: asking for a file there can take very long.
@@ -86,17 +127,11 @@ fn choose(mut all: Vec<PathBuf>, home: &Path) -> Vec<PathBuf> {
     let lower = |p: &Path| p.to_string_lossy().to_lowercase();
     let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     let folder = |p: &Path| p.parent().and_then(Path::file_name).map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let users = home.parent().unwrap_or(home);
     all.retain(|p| {
-        let mine = !p.starts_with(users) || p.starts_with(home) || p.starts_with(users.join("Public"));
-        let inner = p.components().any(|c| {
-            let c = c.as_os_str().to_string_lossy().to_lowercase();
-            c.starts_with('.') || ["appdata", "node_modules", "start menu", "$recycle.bin"].contains(&c.as_str())
-        });
         // Shortcuts elsewhere are Windows' own, or lead to documents.
         let place = !lower(p).ends_with(".lnk") || folder(p) == "desktop";
         let helper = ["uninst", "crash", "elevate", "helper"].iter().any(|w| stem(p).contains(w));
-        mine && !inner && place && !helper
+        own(p, home) && place && !helper
     });
     // "LK magic.exe" in the folder "LK Magic-WIN" is the program, all others in there are parts of it.
     let main = |p: &&PathBuf| !lower(p).ends_with(".lnk") && folder(p).strip_prefix(&stem(p)).is_some_and(|rest| !rest.starts_with(char::is_alphabetic));
