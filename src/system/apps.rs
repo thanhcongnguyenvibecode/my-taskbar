@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HMONITOR, HPALETTE, MONITOR_DEFAULTTONULL, MonitorFromWindow};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::*;
@@ -178,17 +179,28 @@ fn aumid_of(store: &IPropertyStore) -> String {
     unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.map(|v| v.to_string()).unwrap_or_default()
 }
 
-pub fn exe_of(h: HWND) -> String {
+/// What `ask` says about the process of `h`: it writes text and its length, and returns whether there is any.
+fn of_process(h: HWND, ask: impl Fn(HANDLE, PWSTR, &mut u32) -> bool) -> Option<String> {
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
-        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut b = [0u16; 1024];
         let mut n = b.len() as u32;
-        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_ok();
+        let ok = ask(p, PWSTR(b.as_mut_ptr()), &mut n);
         let _ = CloseHandle(p);
-        if ok { String::from_utf16_lossy(&b[..n as usize]) } else { String::new() }
+        ok.then(|| String::from_utf16_lossy(&b[..n as usize]))
     }
+}
+
+pub fn exe_of(h: HWND) -> String {
+    of_process(h, |p, b, n| unsafe { QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, b, n) }.is_ok()).unwrap_or_default()
+}
+
+/// The id of a Store app whose window does not tell it, such as Photos: its exe has no icon of its own.
+fn package_aumid(h: HWND) -> Option<String> {
+    let id = of_process(h, |p, b, n| unsafe { GetApplicationUserModelId(p, n, Some(b)) } == ERROR_SUCCESS)?;
+    Some(id.trim_end_matches('\0').into())
 }
 
 pub fn shell_item<T: Interface>(path: &str) -> Result<T> {
@@ -284,6 +296,7 @@ impl Idents {
             return i.clone();
         }
         let aumid = unsafe { SHGetPropertyStoreForWindow::<IPropertyStore>(h) }.map(|s| aumid_of(&s)).unwrap_or_default();
+        let aumid = if aumid.is_empty() { package_aumid(h).unwrap_or_default() } else { aumid };
         let id = Ident::new(&aumid, &exe_of(h));
         // A UWP frame gets its AUMID a moment after it appears: ask again next time.
         if !(id.aumid.is_empty() && id.exe.ends_with("applicationframehost.exe")) {

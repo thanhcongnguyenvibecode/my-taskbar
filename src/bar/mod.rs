@@ -816,7 +816,7 @@ impl Bar {
     fn open_start(&mut self) {
         self.close_preview();
         entries::refresh(self.input, self.start_px());
-        self.open_at(self.middle(), true, Box::new(Start::new(self.input, self.start_px())), START);
+        self.open_at(self.middle(), true, Box::new(Start::new(self.input, self.start_px(), (start::PHOTO * self.s).ceil() as i32)), START);
     }
 
     /// Size of the icons in the Start panel.

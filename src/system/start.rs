@@ -31,6 +31,7 @@ use super::tray::Image;
 /// The lists or some icon in them changed.
 pub const WM_ENTRIES: u32 = WM_APP + 8;
 
+#[derive(Default)]
 pub struct Entry {
     pub name: String,
     /// What the shell opens.
@@ -39,6 +40,8 @@ pub struct Entry {
     pub group: usize,
     /// Unset: not looked for yet. `None`: there is none.
     pub icon: OnceLock<Option<Image>>,
+    /// The same for what is in the file. Only looked for when it is to be seen.
+    pub picture: OnceLock<Option<Image>>,
 }
 
 #[derive(Clone)]
@@ -96,7 +99,7 @@ fn read(px: i32, changed: impl Fn()) {
     }
     // Entries that stay keep their icon.
     let entry = |name: String, launch: String| {
-        had.iter().find(|e| e.launch == launch && e.name == name).cloned().unwrap_or_else(|| Arc::new(Entry { group: group(&name, &launch), name, launch, icon: OnceLock::new() }))
+        had.iter().find(|e| e.launch == launch && e.name == name).cloned().unwrap_or_else(|| Arc::new(Entry { group: group(&name, &launch), name, launch, ..Default::default() }))
     };
     let mut all: Vec<_> = installed_apps().filter(|(_, launch)| !is_document(launch)).map(|(name, launch)| entry(name, launch)).collect();
     if all.is_empty() {
@@ -360,7 +363,7 @@ mod tests {
 
     #[test]
     fn apps_are_not_listed_twice() {
-        let all = [Arc::new(Entry { name: "Zalo".into(), launch: String::new(), group: 0, icon: OnceLock::new() })];
+        let all = [Arc::new(Entry { name: "Zalo".into(), ..Default::default() })];
         let left = other_programs(vec![r"C:\D\zalo.lnk".into(), r"C:\D\LK magic.exe".into()], &all);
         assert_eq!(left, [("LK magic".into(), r"C:\D\LK magic.exe".into())]);
     }
@@ -377,7 +380,7 @@ mod tests {
 
     #[test]
     fn pins_of_windows() {
-        let app = |name: &str, launch: &str| Arc::new(Entry { name: name.into(), launch: launch.into(), group: 0, icon: OnceLock::new() });
+        let app = |name: &str, launch: &str| Arc::new(Entry { name: name.into(), launch: launch.into(), ..Default::default() });
         let all = [app("Paint", r"shell:AppsFolder\Microsoft.Paint_8wekyb3d8bbwe!App"), app("Microsoft Edge", r"shell:AppsFolder\MSEdge")];
         let json = r#"{"pinnedList":[{"desktopAppLink":"%ALLUSERSPROFILE%\\Microsoft Edge.lnk"},{"packagedAppId":"microsoft.paint_8wekyb3d8bbwe!App"},{"packagedAppId":"Gone!App"}]}"#;
         let pins: Vec<_> = parse_layout(json).unwrap().iter().filter_map(|p| find_pin(&all, p)).collect();

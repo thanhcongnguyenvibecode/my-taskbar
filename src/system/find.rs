@@ -4,8 +4,9 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
@@ -19,8 +20,9 @@ use super::tray::Image;
 /// There are new results, or icons for them.
 pub const WM_FOUND: u32 = WM_APP + 14;
 
-/// So many files are shown for one search,
-const MOST: usize = 24;
+/// So many pictures and other files are shown for one search,
+pub const PICTURES: usize = 18;
+pub const OTHERS: usize = 15;
 /// chosen from so many of the latest,
 const CHOICE: usize = 60;
 /// after looking at no more than these.
@@ -43,26 +45,93 @@ pub fn found() -> Found {
     FOUND.lock().unwrap().clone().unwrap_or_default()
 }
 
-/// The thread ends with this.
-pub struct Finder(Sender<String>);
+/// The threads end with this.
+pub struct Finder {
+    names: Sender<String>,
+    pictures: Sender<Vec<Arc<Entry>>>,
+}
 
 impl Finder {
-    /// `px`: size of the icons.
-    pub fn new(bar: HWND, px: i32) -> Finder {
+    /// `px`: size of the icons. `picture`: of the pictures.
+    pub fn new(bar: HWND, px: i32, picture: i32) -> Finder {
         *FOUND.lock().unwrap() = None;
-        let (ask, asked) = channel();
+        let (names, asked) = channel();
+        let (pictures, wanted) = channel();
         let bar = bar.0 as isize;
+        let tell = move || drop(unsafe { PostMessageW(Some(HWND(bar as _)), WM_FOUND, WPARAM(0), LPARAM(0)) });
+        // Apart from the names: a single video can take seconds.
+        std::thread::spawn(move || show(wanted, picture, tell));
         std::thread::spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            work(asked, px, || drop(PostMessageW(Some(HWND(bar as _)), WM_FOUND, WPARAM(0), LPARAM(0))));
+            work(asked, px, tell);
             CoUninitialize();
             tidy_memory();
         });
-        Finder(ask)
+        Finder { names, pictures }
     }
 
     pub fn ask(&self, query: &str) {
-        let _ = self.0.send(query.into());
+        let _ = self.names.send(query.into());
+    }
+
+    /// These are in sight: get their pictures, and no longer those asked for before.
+    pub fn show(&self, files: Vec<Arc<Entry>>) {
+        let _ = self.pictures.send(files);
+    }
+}
+
+impl Drop for Finder {
+    fn drop(&mut self) {
+        // With all their pictures.
+        *FOUND.lock().unwrap() = None;
+    }
+}
+
+/// Files that are easier to tell by what is in them than by their name.
+pub fn is_picture(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or_default().to_lowercase();
+    is_video(path) || ["png", "jpg", "jpeg", "jfif", "webp", "gif", "bmp", "tif", "tiff", "heic", "avif", "psd", "ai", "pdf"].contains(&ext.as_str())
+}
+
+pub fn is_video(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or_default().to_lowercase();
+    ["mp4", "mov", "m4v", "mkv", "avi", "webm", "wmv"].contains(&ext.as_str())
+}
+
+fn show(wanted: Receiver<Vec<Arc<Entry>>>, px: i32, tell: impl Fn()) {
+    let mut icons = Icons::new(px, false);
+    let mut next = None;
+    loop {
+        let files = match next.take().map_or_else(|| wanted.recv_timeout(Duration::from_secs(2)), Ok) {
+            Ok(files) => files,
+            // Nobody is typing now.
+            Err(RecvTimeoutError::Timeout) => {
+                icons.rest();
+                match wanted.recv() {
+                    Ok(files) => files,
+                    Err(_) => return,
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let mut told = Instant::now();
+        let mut news = false;
+        for e in files.iter().filter(|e| e.picture.get().is_none()) {
+            next = wanted.try_iter().last();
+            if next.is_some() {
+                break;
+            }
+            let _ = e.picture.set(icons.picture(&e.launch));
+            news = true;
+            // Several at a time: each time the panel is drawn anew.
+            if told.elapsed() > Duration::from_millis(40) {
+                tell();
+                (told, news) = (Instant::now(), false);
+            }
+        }
+        if news {
+            tell();
+        }
     }
 }
 
@@ -72,6 +141,8 @@ fn work(asked: Receiver<String>, px: i32, tell: impl Fn()) {
     let mut icons = Icons::new(px, false);
     let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
     let not = scopes_of_others(&home);
+    // Those found again keep their pictures.
+    let mut last: Vec<Arc<Entry>> = vec![];
     let mut next = None;
     while let Some(mut query) = next.take().or_else(|| asked.recv().ok()) {
         let mut newer = || {
@@ -83,7 +154,7 @@ fn work(asked: Receiver<String>, px: i32, tell: impl Fn()) {
         }
         let mut files: Vec<Arc<Entry>> = vec![];
         for sql in questions(&query, &not) {
-            if newer() || files.len() >= MOST {
+            if newer() || files.len() >= PICTURES + OTHERS {
                 break;
             }
             let mut more: Vec<Arc<Entry>> = vec![];
@@ -92,7 +163,7 @@ fn work(asked: Receiver<String>, px: i32, tell: impl Fn()) {
                 i.paths(&sql, |path| {
                     seen += 1;
                     if let Some(e) = entry(&path, &home).filter(|e| rank(&e.name, &query).is_some() && !files.iter().any(|f| f.launch == e.launch)) {
-                        more.push(Arc::new(e));
+                        more.push(last.iter().find(|l| l.launch == e.launch).cloned().unwrap_or_else(|| Arc::new(e)));
                     }
                     more.len() < CHOICE && seen < LOOK && !newer()
                 })
@@ -100,8 +171,15 @@ fn work(asked: Receiver<String>, px: i32, tell: impl Fn()) {
             // The latest come first among those that fit equally well.
             more.sort_by_cached_key(|e| rank(&e.name, &query));
             files.extend(more);
-            files.truncate(MOST);
+            let mut room = [OTHERS, PICTURES];
+            files.retain(|e| {
+                let left = &mut room[is_picture(&e.launch) as usize];
+                let fits = *left > 0;
+                *left -= fits as usize;
+                fits
+            });
             if !newer() {
+                last = files.clone();
                 *FOUND.lock().unwrap() = Some(Found { query: query.clone(), files: files.clone() });
                 tell();
             }
@@ -115,7 +193,7 @@ fn work(asked: Receiver<String>, px: i32, tell: impl Fn()) {
             tell();
             continue;
         }
-        for e in &files {
+        for e in files.iter().filter(|e| e.icon.get().is_none()) {
             if newer() {
                 break;
             }
@@ -152,7 +230,7 @@ fn entry(path: &Path, home: &Path) -> Option<Entry> {
     if ["exe", "lnk", "dll", "ini", "tmp"].contains(&ext.as_str()) || !own(path, home) || !path.exists() {
         return None;
     }
-    Some(Entry { name: path.file_name()?.to_str()?.into(), launch: path.to_str()?.into(), group: 0, icon: OnceLock::new() })
+    Some(Entry { name: path.file_name()?.to_str()?.into(), launch: path.to_str()?.into(), ..Default::default() })
 }
 
 /// Files with the same share one icon. `None`: it has its own.
@@ -180,6 +258,12 @@ mod tests {
     }
 
     #[test]
+    fn what_is_shown_as_a_picture() {
+        assert!(is_picture(r"C:\x\Logo.PNG") && is_picture(r"C:\x\a.b.mp4") && is_picture(r"C:\x\in.pdf"));
+        assert!(!is_picture(r"C:\x\png") && !is_picture(r"C:\x.png\notes.txt") && !is_picture(r"C:\x\a.docx"));
+    }
+
+    #[test]
     fn same_icon_for_the_same_kind() {
         assert_eq!(kind(Path::new(r"C:\x\a.PDF")), kind(Path::new(r"C:\y\b.pdf")));
         assert_eq!(kind(Path::new(r"C:\x\a.ico")), None);
@@ -189,8 +273,7 @@ mod tests {
     #[test]
     #[ignore]
     fn finding_files_on_this_pc() {
-        use std::time::{Duration, Instant};
-        let finder = Finder::new(HWND::default(), 36);
+        let finder = Finder::new(HWND::default(), 36, 100);
         std::thread::sleep(Duration::from_millis(300));
         let wait = |q: &str| {
             let t = Instant::now();

@@ -35,6 +35,10 @@ const HEAD: f32 = 44.0;
 /// Recent files.
 const LINE: f32 = 54.0;
 const LINES: usize = 3;
+/// Pictures.
+const TILE: (f32, f32) = (INNER / 6.0, 126.0);
+pub const PHOTO: f32 = 100.0;
+const PHOTO_HIGH: f32 = 80.0;
 /// Programs from outside the Start menu that one search shows.
 const OTHERS: usize = 12;
 /// Groups.
@@ -52,6 +56,8 @@ enum Look {
     Link(String),
     App(Arc<Entry>),
     Recent(Arc<Entry>, String),
+    /// A file by what is in it.
+    Photo(Arc<Entry>),
     Card,
     /// An app in a group's card.
     Icon(Arc<Entry>),
@@ -97,12 +103,14 @@ pub struct Start {
     turned: Option<(Instant, f32)>,
     /// By `launch`. Only for what has been in sight.
     icons: RefCell<HashMap<String, ID2D1Bitmap>>,
+    /// The same for pictures. Only for what is found now: they are larger.
+    photos: RefCell<HashMap<String, ID2D1Bitmap>>,
 }
 
 impl Start {
-    /// `px`: size of the icons.
-    pub fn new(bar: HWND, px: i32) -> Start {
-        let mut s = Start { lists: start::lists(), query: String::new(), finder: Finder::new(bar, px), found: Found::default(), selected: false, all_pins: false, all_recent: false, listing: false, group: None, pieces: vec![], height: 0.0, top: 0.0, turned: None, icons: Default::default() };
+    /// `px`: size of the icons. `photo`: of the pictures.
+    pub fn new(bar: HWND, px: i32, photo: i32) -> Start {
+        let mut s = Start { lists: start::lists(), query: String::new(), finder: Finder::new(bar, px, photo), found: Found::default(), selected: false, all_pins: false, all_recent: false, listing: false, group: None, pieces: vec![], height: 0.0, top: 0.0, turned: None, icons: Default::default(), photos: Default::default() };
         s.arrange();
         s
     }
@@ -129,6 +137,16 @@ impl Start {
             let mut had: HashSet<&str> = l.others.iter().map(|e| e.launch.as_str()).collect();
             let mut files: Vec<_> = l.recent.iter().filter(|r| r.1.is_some() && start::rank(&r.0.name, q).is_some() && had.insert(&r.0.launch)).map(recent).collect();
             files.extend(self.found.files.iter().filter(|e| start::rank(&e.name, q).is_some() && had.insert(&e.launch)).map(|e| (e.clone(), folder(e))));
+            let (photos, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| find::is_picture(&f.0.launch));
+            let photos: Vec<_> = photos.into_iter().map(|p| p.0).take(find::PICTURES).collect();
+            self.photos.borrow_mut().retain(|path, _| photos.iter().any(|p| p.launch == *path));
+            if photos.iter().any(|p| p.picture.get().is_none()) {
+                self.finder.show(photos.clone());
+            }
+            if !photos.is_empty() {
+                out.head("Ảnh và video", None);
+                out.photos(photos);
+            }
             if !files.is_empty() {
                 out.head("Tệp và thư mục", None);
                 out.recent(files);
@@ -206,6 +224,15 @@ impl Start {
         icons.get(&e.launch).cloned()
     }
 
+    fn photo(&self, ui: &Ui, e: &Entry) -> Option<ID2D1Bitmap> {
+        let mut photos = self.photos.borrow_mut();
+        if !photos.contains_key(&e.launch) {
+            let i = e.picture.get()?.as_ref()?;
+            photos.insert(e.launch.clone(), gpu::bitmap(ui.c, i.w, i.h, &i.px).ok()?.cast().ok()?);
+        }
+        photos.get(&e.launch).cloned()
+    }
+
     fn draw_icon(&self, ui: &Ui, e: &Entry, x: f32, y: f32, side: f32) {
         match self.icon(ui, e) {
             Some(b) => ui.image(&b, rect(x, y, side, side)),
@@ -234,6 +261,32 @@ impl Start {
                 ui.text(&e.name, Font::Body, Align::Left, rect(r.left + 50.0, r.top + 7.0, w - 56.0, 18.0));
                 ui.ink(0.6);
                 ui.text(note, Font::Small, Align::Left, rect(r.left + 50.0, r.top + 25.0, w - 56.0, 16.0));
+            }
+            Look::Photo(e) => {
+                let (x, y) = (r.left + (w - PHOTO) / 2.0, r.top + 5.0);
+                match self.photo(ui, e) {
+                    Some(b) => {
+                        // All of it, however wide or high: a logo cut off is hard to tell.
+                        let size = unsafe { b.GetSize() };
+                        let k = (PHOTO / size.width).min(PHOTO_HIGH / size.height);
+                        let (pw, ph) = (size.width * k, size.height * k);
+                        ui.photo(&b, rect(x + (PHOTO - pw) / 2.0, y + (PHOTO_HIGH - ph) / 2.0, pw, ph), 6.0);
+                    }
+                    None => {
+                        ui.ink(0.06);
+                        ui.fill(rect(x, y, PHOTO, PHOTO_HIGH), 8.0);
+                        self.draw_icon(ui, e, r.left + (w - ICON) / 2.0, y + (PHOTO_HIGH - ICON) / 2.0, ICON);
+                    }
+                }
+                if find::is_video(&e.launch) {
+                    let at = rect(x + 4.0, y + PHOTO_HIGH - 24.0, 20.0, 20.0);
+                    ui.color([0.0; 3], 0.6);
+                    ui.fill(at, 10.0);
+                    ui.color([1.0; 3], 0.95);
+                    ui.text("\u{E768}", Font::SmallGlyph, Align::Center, at);
+                }
+                ui.ink(0.95);
+                ui.label(&e.name, rect(r.left + 4.0, r.top + 88.0, w - 8.0, 32.0));
             }
             Look::Card => ui.card(r, 16.0),
             Look::Icon(e) => self.draw_icon(ui, e, r.left + (w - 32.0) / 2.0, r.top + (h - 32.0) / 2.0, 32.0),
@@ -280,6 +333,16 @@ impl Pieces {
             self.add(rect(x + 2.0, y + 2.0, w - 4.0, LINE - 4.0), Look::Recent(e.clone(), note), Some(To::Open(e)));
         }
         self.1 += n.div_ceil(LINES) as f32 * LINE + 6.0;
+    }
+
+    fn photos(&mut self, all: Vec<Arc<Entry>>) {
+        let (n, (w, h)) = (all.len(), TILE);
+        let across = (INNER / w) as usize;
+        for (i, e) in all.into_iter().enumerate() {
+            let (x, y) = ((i % across) as f32 * w, self.1 + (i / across) as f32 * h);
+            self.add(rect(x + 2.0, y + 2.0, w - 4.0, h - 4.0), Look::Photo(e.clone()), Some(To::Open(e)));
+        }
+        self.1 += n.div_ceil(across) as f32 * h + 6.0;
     }
 
     fn groups(&mut self, all: Vec<(usize, Vec<Arc<Entry>>)>) {
@@ -479,7 +542,7 @@ mod tests {
 
     #[test]
     fn ctrl_a_selects_what_was_typed() {
-        let mut s = Start::new(HWND::default(), 36);
+        let mut s = Start::new(HWND::default(), 36, 100);
         assert!(!s.typed('\u{1}'), "nothing to select");
         let mut after = |keys: &str| {
             s.query.clear();

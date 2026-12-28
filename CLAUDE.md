@@ -157,6 +157,9 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
   Câu hỏi cũ bị bỏ ngay khi có phím mới. Kết quả luôn nối vào **dưới** những gì đã hiện, để không có gì chạy khỏi con trỏ. Loại thư mục rác bằng `NOT SCOPE` ngay trong câu hỏi.
 - Icon cho thanh và bảng Start đọc ở tiến trình riêng: shell giữ mọi icon đã đọc tới khi tiến trình kết thúc, cỡ trên 48 px thì giữ bản 256x256 (tỉ lệ 150 %: 44 MB cho 200 ứng dụng).
   `IImageList2::DiscardImages` không trả lại bộ nhớ (đã thử). Ý tưởng từ `fursonek/smooth` (GPL-3.0: chỉ học ý tưởng, không chép mã).
+- Hình thu nhỏ trong kết quả tìm (`find::show`): kho hình của chính Windows, 0,6 ms khi đã có, 12–150 ms khi chưa. Luồng và tiến trình đọc riêng, để một video nặng không giữ kết quả của phím sau.
+  Tiến trình đọc nằm trong một job tự đóng cùng thanh: kẹt ở tệp hỏng thì nó không biết thanh đã tắt, và bản cập nhật sẽ không thay được exe.
+- Cửa sổ của vài ứng dụng Store (Photos) không khai AUMID, và exe của chúng không có icon: hỏi tiến trình (`package_aumid` trong `apps.rs`).
 - Âm lịch tự tính theo UTC+7 (`panel/lunar.rs`). Đừng thay bằng lịch của Windows: đó là lịch Trung Quốc (UTC+8), có năm lệch Tết (2007, 2030). Test đi từng ngày từ 1900 đến 2200:
   điểm sóc thật có thể lệch gần một ngày so với chu kỳ đều, về cả hai phía.
 - Mở tệp phải kèm thư mục của nó (`open_with`): chương trình giải nén có thể tìm tệp của mình ở thư mục hiện hành.
@@ -215,4 +218,5 @@ Trên PC (RTX 3060, 59 Hz, 24/12/2026, sau `settle`): đứng yên hay cuộn tr
 Hai thanh thử trên một màn hình (`two.ps1`, `--still`, 24/12/2026): 86 MB so với 79 MB của một thanh; mở Start 92 MB, sau vài menu 98 MB. Màn hình thứ hai thật còn thêm ảnh nền của nó: đo lại khi có.
 Tìm tệp (`find.ps1`, PC, 28/12/2026, thanh / mở Start / sau 4 lần tìm, chưa kể 2 MB của tiến trình canh giữ): 74 / 80 / 87 MB, bản 1.3.11 là 81 / 88 / 91 MB. Giả lập 150 % trên PC: 83 / 95 / 103 MB, bản 1.3.11
 là 133 / 141 / 145 MB. Laptop thật (Intel, 150 %) chưa đo. Riêng phần tìm tệp giữ chưa tới 8 MB; phần còn lại chủ yếu là đồ họa.
+Với hình thu nhỏ (1.4.1, PC, 100 %): sau 4 lần tìm 92 MB, cộng 5 MB của tiến trình đọc (nghỉ sau 2 giây) và 2 MB canh giữ. Sát giới hạn: đo lại trước khi thêm gì vào bảng Start.
 Khi đo: màn hình bật, con trỏ không nằm trên thanh (nhãn hiện ra thì kính phải vẽ theo nền), không ai chạm máy.

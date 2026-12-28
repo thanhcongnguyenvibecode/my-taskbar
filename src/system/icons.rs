@@ -1,14 +1,18 @@
-//! Icons for the bar and the Start panel, read by a process of their own that ends when they are done. The shell keeps every icon it has
+//! Icons, and small pictures of files, for the bar and the Start panel, read by a process of their own that ends when they are done. The shell keeps every icon it has
 //! read for as long as the process lives, those above 48 px in 256x256: 44 MB for 200 apps at a scale of 150 %. It has a call
 //! to give them up (`IImageList2::DiscardImages`), after which the process is as large as before.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::windows::io::AsRawHandle;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::LazyLock;
 
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Memory::*;
-use windows::Win32::UI::Shell::{SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY};
+use windows::Win32::UI::Shell::{SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY};
 
 use super::apps::{pixels, shell_picture};
 use super::tray::Image;
@@ -16,12 +20,18 @@ use super::tray::Image;
 /// What the helper is started with; after it the size of the icons, and "bigger" if larger ones are welcome.
 pub const FLAG: &str = "--icons";
 
+/// Goes before the name of a file whose contents are wanted as a picture. No name begins with it.
+const PICTURE: char = '?';
+
 /// The other end: a name per line comes in, the size and pixels of its icon go out. Ends when the bar closes the pipe or is gone.
 pub fn serve(px: i32, bigger: bool) {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let mut out = std::io::stdout().lock();
     for name in std::io::stdin().lock().lines().map_while(Result::ok) {
-        if write(&mut out, read_here(&name, px, bigger).as_ref()).is_err() {
+        if write(&mut out, match name.strip_prefix(PICTURE) {
+            Some(file) => picture_here(file, px),
+            None => read_here(&name, px, bigger),
+        }.as_ref()).is_err() {
             break;
         }
     }
@@ -30,6 +40,12 @@ pub fn serve(px: i32, bigger: bool) {
 fn read_here(name: &str, px: i32, bigger: bool) -> Option<Image> {
     let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()?;
     pixels(&shell_picture(&wic, name, px, if bigger { SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK } else { SIIGBF_ICONONLY })?)
+}
+
+/// What Windows shows in its folders. It keeps these on the disk: 0.6 ms, but much longer for a file nobody has looked at yet.
+fn picture_here(file: &str, px: i32) -> Option<Image> {
+    let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    pixels(&shell_picture(&wic, file, px, SIIGBF_THUMBNAILONLY)?)
 }
 
 /// No icon has a width of 0.
@@ -58,6 +74,21 @@ fn read(from: &mut impl Read) -> std::io::Result<Option<Image>> {
     Ok(Some(Image { w, h, px }))
 }
 
+/// A helper stuck in a broken file would not notice that the bar is gone, and an update could not replace the exe.
+fn end_with_us(child: &Child) {
+    // Closed by Windows when this process ends, however that happens.
+    static JOB: LazyLock<Option<usize>> = LazyLock::new(|| unsafe {
+        let job = CreateJobObjectW(None, None).ok()?;
+        let mut how = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        how.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &how as *const _ as _, size_of_val(&how) as u32).ok()?;
+        Some(job.0 as usize)
+    });
+    if let Some(job) = *JOB {
+        let _ = unsafe { AssignProcessToJobObject(HANDLE(job as _), HANDLE(child.as_raw_handle())) };
+    }
+}
+
 struct Helper(Child, ChildStdin, BufReader<ChildStdout>);
 
 impl Helper {
@@ -65,6 +96,7 @@ impl Helper {
         // The tests are another program.
         let exe = std::env::current_exe().ok().filter(|_| !cfg!(test))?;
         let mut child = Command::new(exe).args([FLAG, &px.to_string(), if bigger { "bigger" } else { "" }]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        end_with_us(&child);
         let (to, from) = (child.stdin.take()?, child.stdout.take()?);
         Some(Helper(child, to, BufReader::new(from)))
     }
@@ -105,6 +137,17 @@ impl Icons {
     /// Ends the helper until there is something to read again.
     pub fn rest(&mut self) {
         self.helper = None;
+    }
+
+    /// What is in `file`, if Windows can show that. Can take seconds.
+    pub fn picture(&mut self, file: &str) -> Option<Image> {
+        let (px, bigger) = (self.px, self.bigger);
+        let helper = self.helper.get_or_insert_with(|| Helper::start(px, bigger));
+        let picture = helper.as_mut()?.icon(&format!("{PICTURE}{file}"));
+        if picture.is_err() {
+            self.helper = None; // it fell over that file: a new one for the next
+        }
+        picture.ok()?
     }
 
     /// Takes some milliseconds. `name`: anything the shell can name.
