@@ -88,6 +88,21 @@ pub fn above(h: HWND) -> impl Iterator<Item = HWND> {
     std::iter::successors(Some(h), |h| unsafe { GetWindow(*h, GW_HWNDPREV) }.ok()).skip(1).take(5000)
 }
 
+/// Has the program in use something like a menu open above `h`? Many draw their own, so any window without a frame counts.
+pub fn menu_above(h: HWND) -> bool {
+    let pid = |h| {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        pid
+    };
+    let front = pid(unsafe { GetForegroundWindow() });
+    front != 0 && above(h).any(|w| unsafe {
+        let mut r = RECT::default();
+        pid(w) == front && IsWindowVisible(w).as_bool() && GetWindowLongPtrW(w, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0
+            && GetWindowRect(w, &mut r).is_ok() && r.right - r.left > 20 && r.bottom - r.top > 20
+    })
+}
+
 pub fn topmost(h: HWND) -> bool {
     unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }

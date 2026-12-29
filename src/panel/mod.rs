@@ -10,6 +10,8 @@ pub mod start;
 pub mod toasts;
 pub mod tray;
 
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Dwm::*;
@@ -102,6 +104,10 @@ const EDGE: f32 = 22.0;
 const GAP: f32 = 9.0;
 /// Shown at the latest this long after opening, even without its backdrop.
 const TIMER_REVEAL: usize = 1;
+/// Looks whether the menu of an app is still there.
+const TIMER_MENU: usize = 2;
+/// An app has this long to open its menu once it has the focus.
+const MENU: Duration = Duration::from_millis(600);
 
 pub struct Panel {
     pub hwnd: HWND,
@@ -124,6 +130,9 @@ pub struct Panel {
     sliding: Option<u32>,
     /// The button that is down now went down for the second time.
     double: bool,
+    /// An app was asked for its menu, and since when it has the focus for that: the panel stays as long as the menu.
+    asked: bool,
+    menu: Option<Instant>,
     /// Wheel movement short of a notch: touchpads send many small ones.
     turn: i32,
 }
@@ -131,7 +140,7 @@ pub struct Panel {
 impl Panel {
     pub fn new(passive: bool) -> Result<Panel> {
         let hwnd = window::create(WS_EX_NOREDIRECTIONBITMAP | if passive { WS_EX_NOACTIVATE } else { Default::default() })?;
-        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], thumbs: vec![], hover: None, held: false, sliding: None, double: false, turn: 0 })
+        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], thumbs: vec![], hover: None, held: false, sliding: None, double: false, asked: false, menu: None, turn: 0 })
     }
 
     pub fn owner(&self) -> Option<u32> {
@@ -159,6 +168,7 @@ impl Panel {
         };
         let left = left.min(area.right - pw + slack).max(area.left - slack);
         self.rect = RECT { left, top: bottom - ph, right: left + pw, bottom };
+        (self.asked, self.menu) = (false, None);
         (self.s, self.owner, self.hover, self.held, self.sliding, self.turn) = (s, owner, None, false, None, 0);
         self.surface = Some(gpu.surface(self.hwnd)?);
         self.view = Some(view);
@@ -174,6 +184,7 @@ impl Panel {
         if self.view.take().is_some() {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_REVEAL);
+                let _ = KillTimer(Some(self.hwnd), TIMER_MENU);
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
             // Its buffers are not kept for next time.
@@ -244,9 +255,19 @@ impl Panel {
         }
     }
 
-    /// What it shows no longer has the height it was opened with.
+    /// The menu asked for is gone, or never came: be a panel in use again, or close if something else is in use now.
+    fn menu_over(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_MENU) };
+        (self.asked, self.menu) = (false, None);
+        self.hold(false);
+        if unsafe { GetForegroundWindow() } != self.hwnd {
+            self.close();
+        }
+    }
+
+    /// What it shows no longer has the height it was opened with. Not to be changed next to a menu.
     pub fn outgrown(&self) -> bool {
-        self.view.as_ref().is_some_and(|v| ((v.size().1 + 2.0 * EDGE) * self.s).ceil() as i32 != self.rect.bottom - self.rect.top)
+        self.menu.is_none() && self.view.as_ref().is_some_and(|v| ((v.size().1 + 2.0 * EDGE) * self.s).ceil() as i32 != self.rect.bottom - self.rect.top)
     }
 
     /// Keep what was pressed last lit while there is a menu for it, or no longer.
@@ -379,7 +400,11 @@ impl Panel {
             }
             WM_RBUTTONUP | WM_MBUTTONUP => {
                 let id = self.hits.iter().rev().find(|h| inside(&h.0, x, y)).map(|h| h.1)?;
-                if view.mouse(id, e.msg, false) || e.msg == WM_MBUTTONUP {
+                if view.mouse(id, e.msg, false) {
+                    (self.asked, self.hover, self.dirty) = (e.msg == WM_RBUTTONUP, Some(id), true);
+                    return None;
+                }
+                if e.msg == WM_MBUTTONUP {
                     return None;
                 }
                 let action = view.menu(id)?;
@@ -402,6 +427,17 @@ impl Panel {
                 _ => {}
             },
             WM_KEYDOWN => return self.key(VIRTUAL_KEY(e.w.0 as u16)),
+            WM_ACTIVATE if self.menu.is_some() => {
+                if unsafe { GetForegroundWindow() } == self.hwnd {
+                    self.menu_over();
+                }
+            }
+            WM_ACTIVATE if self.asked && e.w.0 as u32 & 0xFFFF == WA_INACTIVE => {
+                self.menu = Some(Instant::now());
+                self.hold(true);
+                unsafe { SetTimer(Some(self.hwnd), TIMER_MENU, 80, None) };
+            }
+            WM_TIMER if e.w.0 == TIMER_MENU && self.menu.is_some_and(|t| t.elapsed() > MENU) && !window::menu_above(self.hwnd) => self.menu_over(),
             // Late news from an earlier opening do not count: check who is in front now.
             WM_ACTIVATE if self.shown && !self.passive && e.w.0 as u32 & 0xFFFF == WA_INACTIVE && unsafe { GetForegroundWindow() } != self.hwnd => self.close(),
             _ => {}

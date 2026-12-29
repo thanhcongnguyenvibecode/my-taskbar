@@ -1363,7 +1363,7 @@ impl Bar {
             return;
         }
         match e.msg {
-            WM_TIMER => return self.reveal_panel(true),
+            WM_TIMER if !self.panel.visible() => return self.reveal_panel(true),
             WM_CLOSE => return self.close_panel(),
             _ => {}
         }

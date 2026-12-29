@@ -114,6 +114,7 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Khay thu gọn chỉ giữ một icon (`tray::kept`), theo ý người dùng: có app xoay icon liên tục (DisplayCAL: 8 hình), mỗi hình làm thanh vẽ lại.
 - Icon ẩn nằm trong bảng `panel/tray.rs` (29/12/2026): trước đó thanh tự dài ra và mọi icon bị xê dịch. Bấm trái không đóng bảng, vì đóng thì lần bấm thứ hai
   của bấm đúp không tới được app; bảng tự đóng khi app lấy tiêu điểm.
+  Trừ khi app mở menu chuột phải: bảng ở lại tới khi menu đóng (`Panel::menu`, `window::menu_above`: nhiều app tự vẽ menu, nên nhìn cửa sổ không khung nằm trên bảng).
 - Icon từ shell là alpha thường, phải đổi sang premultiplied, nếu không viền bị răng cưa.
 - Shader được biên dịch trong `build.rs`; lúc chạy không nạp `d3dcompiler`.
 

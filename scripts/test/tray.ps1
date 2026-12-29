@@ -3,6 +3,7 @@
 # 9 minutes. The bar that was running is started again.
 . "$PSScriptRoot\lib.ps1"; NeedDev
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+Add-Type -Namespace M -Name E -MemberDefinition '[DllImport("user32.dll")]public static extern bool EndMenu();'
 $until=(Get-Date).AddMinutes(9)
 while([int64](& "$PSScriptRoot\idle.ps1") -lt 45000){if((Get-Date) -gt $until){'the PC is in use: nothing tested';exit 2};Start-Sleep 3}
 $before=(Get-Process my-taskbar -EA 0|select -First 1).Path; StopRunning
@@ -28,7 +29,12 @@ try{
  Send $p 0x201 $x $y; Send $p 0x202 $x $y; Pump 400; "left on 7: $($heard -join ', '); panel $(PanelShown)"; $heard.Clear()
  $x,$y=Cell 2; Send $p 0x201 $x $y; Send $p 0x202 $x $y; Send $p 0x203 $x $y; Send $p 0x202 $x $y; Pump 400; "double on 3: $($heard -join ', ')"; $heard.Clear()
  $icons[3..7]|%{$_.Visible=$false}; Pump 1200; "four left: panel $(PanelShown)"; PanelShot "$out\t2.png"
- $x,$y=Cell 3; Send $p 0x204 $x $y; Send $p 0x205 $x $y; Pump 800; "right on 9: $($heard -join ', '); its menu $($menu.Visible), panel $(PanelShown)"; $menu.Close(); Pump 200
+ # The panel stays as long as the menu: first one drawn by the app, then one of Windows, which keeps us until it closes.
+ $x,$y=Cell 3; Send $p 0x204 $x $y; Send $p 0x205 $x $y; Pump 2000; "right on 9: $($heard -join ', '); its menu $($menu.Visible), panel $(PanelShown)"; PanelShot "$out\t3.png"
+ $menu.Close(); Pump 1000; "menu closed: panel $(PanelShown)"
+ BarClick ([int](152*$s)); Pump 800; $icons[1].ContextMenu=New-Object Windows.Forms.ContextMenu (,[Windows.Forms.MenuItem[]]@(New-Object Windows.Forms.MenuItem 'Muc thu'))
+ $t=New-Object Windows.Forms.Timer; $t.Interval=2000; $script:during='no menu'; $t.add_Tick({$t.Stop(); $script:during="panel $(PanelShown)"; [void][M.E]::EndMenu()}); $t.Start()
+ $x,$y=Cell 1; Send $p 0x204 $x $y; Send $p 0x205 $x $y; Pump 3200; "menu of Windows: $during; closed: panel $(PanelShown)"
  Get-Process my-taskbar|%{"private {0:n1} MB" -f ($_.PrivateMemorySize64/1MB)}
 }finally{$icons|%{$_.Visible=$false;$_.Dispose()}; StopBar; Start-Sleep 1; if($before){explorer.exe $before}}
-& "$PSScriptRoot\join.ps1" "$out\tray.png" (0..2|%{"$out\t$_.png"}); "see $out\tray.png"
+& "$PSScriptRoot\join.ps1" "$out\tray.png" (0..3|%{"$out\t$_.png"}); "see $out\tray.png"
