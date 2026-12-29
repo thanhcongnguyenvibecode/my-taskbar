@@ -205,11 +205,8 @@ impl View for Calendar {
                 if is_today {
                     ui.color([1.0; 3], a);
                 } else {
-                    ui.ink(a * match (own, i % 7 >= 5) {
-                        (false, _) => 0.25,
-                        (true, true) => 0.6,
-                        (true, false) => 0.95,
-                    });
+                    // Dim means another month, and nothing else: dimmed weekends looked switched off.
+                    ui.ink(a * if own { 0.95 } else { 0.25 });
                 }
                 ui.text(&label.to_string(), if is_today { Font::Bold } else { Font::Body }, Align::Center, rect(r.left, r.top + 5.0, CELL, 18.0));
                 // The first and the full moon stand out: those are the days people look for.
