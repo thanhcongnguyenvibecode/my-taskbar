@@ -71,7 +71,7 @@ gọi `Bars::handle`, rồi `Bars::frame` nếu có gì cần vẽ. Không có g
 | `WM_FOUND` (+14) | `system/find.rs` | Có kết quả tìm tệp, hoặc icon của chúng (luồng chỉ sống khi bảng Start mở) |
 | `WM_VERBS` (+11) | `system/verbs.rs` | Shell đã trả lời chuột phải trên một ứng dụng của bảng Start có những lệnh gì |
 
-Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (Start / lịch / điều khiển / menu,
+Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (Start / lịch / điều khiển / icon ẩn / menu,
 nhận tiêu điểm), `popup` (menu cạnh bảng Start, không lấy tiêu điểm: phím tới `panel` rồi mới chuyển sang nó), `preview` (xem trước cửa sổ, không lấy tiêu điểm), `banner` (thông báo, không lấy tiêu điểm), `strip` (dải lấp đáy màn hình, nằm ngay sau cửa sổ lớn),
 `sky` (`bar/flight.rs`: chỉ hiện trong lúc cửa sổ bị hút vào / chui ra khỏi icon, nằm ngay sau `view`, chuột đi xuyên qua; đoạn trong thanh do chính thanh vẽ, trên kính và dưới icon).
 
@@ -112,6 +112,8 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Xem trước cửa sổ (`panel/preview.rs`) dùng DWM thumbnail: hình sống, không tốn RAM của thanh. Thumbnail nằm **dưới** những gì DirectComposition vẽ, nên bảng khoét một
   lỗ bo góc (`Ui::hole`) đúng bằng hình; lỗ lớn hơn hình thì nhìn xuyên xuống nền. Bảng khác muốn có hình sống: trả về `View::thumbs`.
 - Khay thu gọn chỉ giữ một icon (`tray::kept`), theo ý người dùng: có app xoay icon liên tục (DisplayCAL: 8 hình), mỗi hình làm thanh vẽ lại.
+- Icon ẩn nằm trong bảng `panel/tray.rs` (29/12/2026): trước đó thanh tự dài ra và mọi icon bị xê dịch. Bấm trái không đóng bảng, vì đóng thì lần bấm thứ hai
+  của bấm đúp không tới được app; bảng tự đóng khi app lấy tiêu điểm.
 - Icon từ shell là alpha thường, phải đổi sang premultiplied, nếu không viền bị răng cưa.
 - Shader được biên dịch trong `build.rs`; lúc chạy không nạp `d3dcompiler`.
 
@@ -198,6 +200,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `start.ps1` | Chụp bảng Start: ghim, cuộn, tìm, menu chuột phải, menu nguồn. Chỉ chạy khi máy rảnh: mất tiêu điểm là bảng đóng |
 | `find.ps1` | Chụp bảng Start khi tìm tệp, thư mục, chương trình ngoài Start Menu, và RAM. `-Scale 1.5` như laptop, `-Exe` để so với bản khác. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `calendar.ps1` | Chụp lịch tháng này, bấm hai ngày (một ngày của tháng sau), tháng có Tết và tháng nhuận. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
+| `tray.ps1` | Bảng icon ẩn: ảnh icon thật, rồi 9 icon thử: bấm trái, phải, đúp, phím, icon biến mất lúc bảng mở. Chỉ bấm icon thử. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `smooth.ps1` | Thời gian giữa các khung hình, số hình nền nhận được, RAM, CPU khi có sọc màu chạy sau kính. Tự chờ máy rảnh 45 giây. `start False`: ứng dụng ở trước giữ tiêu điểm, chạy lại |
 | `where.ps1` | RAM của thanh đang chạy nằm ở đâu: vùng nhớ, luồng, thư viện. Chỉ đọc |
 | `hang.ps1` | Làm bản thử treo thật hai lần: taskbar Windows tự trở lại, có tệp ghi chỗ kẹt, mở lại được; trước đó một phút không báo nhầm. Tự chờ máy rảnh 45 giây |

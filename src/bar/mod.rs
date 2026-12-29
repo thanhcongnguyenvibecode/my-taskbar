@@ -38,6 +38,7 @@ use crate::panel::menu::{Item, Menu};
 use crate::panel::preview::Preview;
 use crate::panel::start::{self, Start};
 use crate::panel::toasts::Toasts;
+use crate::panel::tray::Tray;
 use crate::panel::{Panel, Place, View};
 use crate::render::capture::{WM_BACKDROP, union};
 use crate::render::gpu::{Glass, Gpu, Surface};
@@ -85,6 +86,7 @@ const TOASTS: u32 = 4;
 const START: u32 = 5;
 const POPUP: u32 = 6;
 const PREVIEW: u32 = 7;
+const TRAY: u32 = 8;
 
 /// What a bar wants done that may concern the one on another screen.
 enum Cross {
@@ -147,11 +149,10 @@ pub struct Bar {
     apps: Vec<App>,
     idents: apps::Idents,
     flashing: HashSet<isize>,
-    /// Tray icons on the bar now, with their bitmap once drawn.
+    /// The tray icon that is on the bar, if any, with its bitmap once drawn.
     tray: Vec<(tray::Icon, Option<ID2D1Bitmap>)>,
-    /// There are more tray icons than the one that always shows / they show too.
+    /// There are others, for the panel.
     overflow: bool,
-    expanded: bool,
     double: bool,
     /// Something is being dragged over the bar; with files in it.
     drag: Option<bool>,
@@ -250,7 +251,6 @@ impl Bar {
                 flashing: HashSet::new(),
                 tray: vec![],
                 overflow: false,
-                expanded: false,
                 double: false,
                 drag: None,
                 foreground: HWND::default(),
@@ -345,16 +345,12 @@ impl Bar {
     }
 
     fn tray_changed(&mut self) {
-        let mut all = tray::icons();
-        let kept = tray::kept(&all);
-        let overflow = all.len() > kept.is_some() as usize;
-        if !self.expanded {
-            all = kept.map(|k| all.swap_remove(k)).into_iter().collect();
-        }
+        let (kept, others) = tray::split();
+        let overflow = !others.is_empty();
         let mut old = std::mem::take(&mut self.tray);
         let before = (old.len(), self.overflow);
         let mut redraw = false;
-        self.tray = all
+        self.tray = kept
             .into_iter()
             .map(|i| {
                 // Same picture: keep the bitmap. Apps update tooltips far more often than icons.
@@ -368,6 +364,14 @@ impl Bar {
             self.layout();
         }
         self.dirty |= redraw;
+        if self.panel.owner() == Some(TRAY) {
+            self.panel.refresh();
+            if !overflow {
+                self.close_panel();
+            } else if self.panel.outgrown() {
+                self.open_tray();
+            }
+        }
     }
 
     /// (Re)build everything that depends on the display: monitor, scale, device.
@@ -753,7 +757,7 @@ impl Bar {
                 a.windows.first().map(|h| apps::title(*h)).filter(|t| !t.is_empty()).unwrap_or(a.name.clone())
             }
             Kind::Tray(i) => self.tray.get(i).map(|t| t.0.tip.clone()).filter(|t| !t.is_empty())?,
-            Kind::Chevron => if self.expanded { "Thu gọn khay" } else { "Hiện icon ẩn" }.into(),
+            Kind::Chevron => "Icon ẩn".into(),
             Kind::Start => "Start".into(),
             Kind::Status => "Trung tâm điều khiển".into(),
             Kind::Clock => "Lịch".into(),
@@ -781,11 +785,10 @@ impl Bar {
                     icon.click(button, double && button == WM_LBUTTONUP);
                 }
             }
-            (Some(Kind::Chevron), WM_LBUTTONUP) => {
-                self.expanded ^= true;
-                self.tip = None;
+            (Some(Kind::Chevron), WM_LBUTTONUP) if open != Some(TRAY) => {
                 tray::reload_promoted();
                 self.tray_changed();
+                self.open_tray();
             }
             (Some(Kind::Start), WM_LBUTTONUP) if open != Some(START) => self.open_start(),
             (Some(Kind::Start), WM_RBUTTONUP) => press(&[VK_LWIN, VK_X]),
@@ -803,6 +806,12 @@ impl Bar {
             (_, WM_RBUTTONUP) => self.open(Box::new(bar_menu()), MENU),
             _ => {}
         }
+    }
+
+    fn open_tray(&mut self) {
+        let Some(at) = self.shown.iter().find(|s| s.kind == Kind::Chevron) else { return };
+        let x = self.win.left + (self.left + at.x + at.w / 2.0) as i32;
+        self.open_at(x, false, Box::new(Tray::new(self.s)), TRAY);
     }
 
     fn toggle_start(&mut self) {

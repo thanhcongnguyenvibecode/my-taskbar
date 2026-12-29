@@ -1,5 +1,5 @@
 //! The glass pop-ups above the bar. `Panel` is the window: placement, glass, mouse, keyboard, closing. What it shows is
-//! a `View`: `start`, `calendar`, `control` or `menu`. A new pop-up only needs a new `View`.
+//! a `View`: `start`, `calendar`, `control`, `tray` or `menu`. A new pop-up only needs a new `View`.
 
 pub mod calendar;
 mod lunar;
@@ -8,6 +8,7 @@ pub mod menu;
 pub mod preview;
 pub mod start;
 pub mod toasts;
+pub mod tray;
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -37,6 +38,10 @@ pub trait View {
     fn size(&self) -> (f32, f32);
     fn paint(&self, ui: &mut Ui);
     fn click(&mut self, id: u32) -> Outcome;
+    /// For what is not ours to answer: button `_up` (WM_*BUTTONUP) was released on `_id`. `true`: that was all.
+    fn mouse(&mut self, _id: u32, _up: u32, _double: bool) -> bool {
+        false
+    }
     /// What the right button does on `_id`, next to the panel.
     fn menu(&self, _id: u32) -> Option<Action> {
         None
@@ -117,6 +122,8 @@ pub struct Panel {
     /// A menu is open for what `hover` says: that stays lit.
     held: bool,
     sliding: Option<u32>,
+    /// The button that is down now went down for the second time.
+    double: bool,
     /// Wheel movement short of a notch: touchpads send many small ones.
     turn: i32,
 }
@@ -124,7 +131,7 @@ pub struct Panel {
 impl Panel {
     pub fn new(passive: bool) -> Result<Panel> {
         let hwnd = window::create(WS_EX_NOREDIRECTIONBITMAP | if passive { WS_EX_NOACTIVATE } else { Default::default() })?;
-        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], thumbs: vec![], hover: None, held: false, sliding: None, turn: 0 })
+        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], thumbs: vec![], hover: None, held: false, sliding: None, double: false, turn: 0 })
     }
 
     pub fn owner(&self) -> Option<u32> {
@@ -237,6 +244,11 @@ impl Panel {
         }
     }
 
+    /// What it shows no longer has the height it was opened with.
+    pub fn outgrown(&self) -> bool {
+        self.view.as_ref().is_some_and(|v| ((v.size().1 + 2.0 * EDGE) * self.s).ceil() as i32 != self.rect.bottom - self.rect.top)
+    }
+
     /// Keep what was pressed last lit while there is a menu for it, or no longer.
     pub fn hold(&mut self, on: bool) {
         if self.held && !on {
@@ -339,6 +351,7 @@ impl Panel {
                 }
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                self.double = e.msg == WM_LBUTTONDBLCLK;
                 let id = self.hits.iter().rev().find(|h| inside(&h.0, x, y)).map(|h| h.1);
                 if let Some(id) = id.filter(|id| view.slides(*id)) {
                     self.sliding = Some(id);
@@ -347,6 +360,7 @@ impl Panel {
                 }
             }
             WM_LBUTTONUP => {
+                let double = std::mem::take(&mut self.double);
                 if self.sliding.take().is_some() {
                     let _ = unsafe { ReleaseCapture() };
                     return None;
@@ -359,12 +373,15 @@ impl Panel {
                     return None;
                 }
                 let id = self.hits.iter().rev().find(|h| inside(&h.0, x, y)).map(|h| h.1)?;
-                if !view.slides(id) {
+                if !view.slides(id) && !view.mouse(id, e.msg, double) {
                     return self.press(id);
                 }
             }
-            WM_RBUTTONUP => {
+            WM_RBUTTONUP | WM_MBUTTONUP => {
                 let id = self.hits.iter().rev().find(|h| inside(&h.0, x, y)).map(|h| h.1)?;
+                if view.mouse(id, e.msg, false) || e.msg == WM_MBUTTONUP {
+                    return None;
+                }
                 let action = view.menu(id)?;
                 (self.hover, self.dirty) = (Some(id), true);
                 return Some(action);

@@ -22,7 +22,7 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 - **Dưới cửa sổ lớn**, dải trống ở đáy màn hình mang màu nền của cửa sổ ở mép dưới (một màu phẳng, không phản chiếu), không lộ hình nền.
 - **Chuột phải vào chỗ trống:** về màn hình chính (chọn lần nữa để các cửa sổ trở lại), Cài đặt Windows, Task Manager, ẩn / hiện taskbar Windows, tự chạy cùng Windows, cập nhật.
 - **Chụp màn hình:** thanh có trong ảnh khi dùng PrtSc, Win+PrtSc, Win+Shift+S hoặc Snipping Tool. Quay và chia sẻ màn hình thì không thấy thanh.
-- **Khay hệ thống** nằm ngay trên thanh, thu gọn còn đúng một icon: bộ gõ tiếng Việt (UniKey, EVKey, OpenKey, GoTiengViet), nếu không có thì icon đầu tiên trong các icon bật ở Settings > Personalization > Taskbar > Other system tray icons. Nút `<` hiện tất cả.
+- **Khay hệ thống** nằm ngay trên thanh, thu gọn còn đúng một icon: bộ gõ tiếng Việt (UniKey, EVKey, OpenKey, GoTiengViet), nếu không có thì icon đầu tiên trong các icon bật ở Settings > Personalization > Taskbar > Other system tray icons. Nút `^` mở bảng kính có các icon còn lại; bấm trái, phải, bấm đúp đều tới thẳng ứng dụng.
 - Danh sách ghim lấy từ taskbar Windows; khi bạn ghim / bỏ ghim, nó được lưu ở `%APPDATA%\my-taskbar\pins.txt`.
 
 | Tham số | Tác dụng |
@@ -47,7 +47,7 @@ SHA-256 chống tải hỏng, không chống việc tài khoản GitHub bị chi
 |---|---|
 | `src/main.rs`, `window.rs` | Khởi động, vòng lặp chính, hàng đợi sự kiện |
 | `src/bar/` | Thanh: trạng thái (`mod`), kích thước và phóng to (`layout`), vẽ (`paint`), dải dưới cửa sổ lớn (`strip`), các hành động (`action`) |
-| `src/panel/` | Bảng kính: cửa sổ chung (`mod`), `calendar`, `control`, `menu`, `toasts`. Bảng mới = thêm một `View` |
+| `src/panel/` | Bảng kính: cửa sổ chung (`mod`), `calendar`, `control`, `menu`, `toasts`, `tray` (icon ẩn). Bảng mới = thêm một `View` |
 | `src/render/` | Direct3D (`gpu`), chụp nền (`capture`), chữ và nút (`ui`), kính (`glass.hlsl`) |
 | `src/system/` | Windows, không vẽ gì: ứng dụng, khay, âm lượng / sóng (`controls`), công tắc nhanh (`switches`), kéo thả (`drop`), thông báo (`toasts`), ẩn taskbar, tự khởi động |
 | `src/setup.rs`, `update.rs` | Cài đặt, cập nhật |

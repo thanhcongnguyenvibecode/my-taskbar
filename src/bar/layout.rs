@@ -30,7 +30,7 @@ pub enum Kind {
     Start,
     App(usize),
     Sep,
-    /// Shows or hides all tray icons but one.
+    /// Opens the panel with the other tray icons.
     Chevron,
     Tray(usize),
     Status,

@@ -43,9 +43,7 @@ impl Bar {
                 }
                 Kind::Chevron => {
                     ui.ink(0.8 + 0.2 * heat);
-                    // Points to where the icons go: right when they fold away.
-                    let glyph = if self.expanded { "\u{E76C}" } else { "\u{E76B}" };
-                    ui.text(glyph, if heat > 0.0 { Font::Glyph } else { Font::SmallGlyph }, Align::Center, cell);
+                    ui.text("\u{E70E}", if heat > 0.0 { Font::Glyph } else { Font::SmallGlyph }, Align::Center, cell);
                 }
                 Kind::Tray(i) => {
                     if let Some((_, Some(b))) = self.tray.get(i) {
