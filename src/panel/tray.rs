@@ -17,7 +17,7 @@ const COLUMNS: usize = 5;
 const CELL: f32 = 42.0;
 const PAD: f32 = 10.0;
 const ICON: f32 = 20.0;
-/// The name of the icon under the mouse.
+/// The name of the icon under the mouse, above them all: the icons are nearer to the bar, where the mouse comes from.
 const NAME: f32 = 28.0;
 const W: f32 = 2.0 * PAD + COLUMNS as f32 * CELL;
 
@@ -50,11 +50,11 @@ impl View for Tray {
     }
 
     fn paint(&self, ui: &mut Ui) {
-        let (s, name) = (self.s, rect(PAD + 6.0, self.size().1 - PAD - NAME + 5.0, W - 2.0 * PAD - 12.0, NAME - 5.0));
+        let (s, name) = (self.s, rect(PAD + 6.0, PAD, W - 2.0 * PAD - 12.0, NAME - 5.0));
         // On whole pixels of the window, which begins `EDGE` before the panel.
         let whole = |v: f32| ((v + EDGE) * s).round() / s - EDGE;
         for (i, (icon, bitmap)) in self.icons.iter().enumerate() {
-            let r = rect(PAD + (i % COLUMNS) as f32 * CELL, PAD + (i / COLUMNS) as f32 * CELL, CELL, CELL);
+            let r = rect(PAD + (i % COLUMNS) as f32 * CELL, PAD + NAME + (i / COLUMNS) as f32 * CELL, CELL, CELL);
             ui.button(r, i as u32, 11.0);
             let Some(image) = &icon.image else { continue };
             if let Some(b) = bitmap.get_or_init(|| gpu::bitmap(ui.c, image.w, image.h, &image.px).ok()?.cast().ok()) {

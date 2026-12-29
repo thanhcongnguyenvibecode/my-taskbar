@@ -9,7 +9,7 @@ while([int64](& "$PSScriptRoot\idle.ps1") -lt 45000){if((Get-Date) -gt $until){'
 $before=(Get-Process my-taskbar -EA 0|select -First 1).Path; StopRunning
 function Pump($ms){$t=(Get-Date).AddMilliseconds($ms);while((Get-Date) -lt $t){[Windows.Forms.Application]::DoEvents();Start-Sleep -m 15}}
 # The middle of cell $i, for the panel's window.
-function Cell($i){(31+42*($i%5)+22)*$s;(31+42*[math]::Floor($i/5)+22)*$s}
+function Cell($i){(31+42*($i%5)+22)*$s;(59+42*[math]::Floor($i/5)+22)*$s}
 $heard=New-Object Collections.ArrayList; $icons=@()
 try{
  StartBar $dev '--still'; $s=[W]::Scale(); $w=(Rect); $wide=$w.r-$w.l
