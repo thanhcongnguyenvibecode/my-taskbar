@@ -1,12 +1,13 @@
-//! A month at a time, with the lunar date below each day. Click the title to come back to today, scroll to change month.
+//! A month at a time, with the lunar date below each day, and above it more about one of them: today, until another is
+//! clicked. Click the title to come back to today, scroll to change month.
 
 use std::time::Instant;
 
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_N};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_DOWN, VK_LEFT, VK_LWIN, VK_N, VK_RIGHT, VK_TAB, VK_UP};
 
-use super::lunar::Lunar;
+use super::lunar::{Lunar, day_name};
 use super::{Outcome, View};
 use crate::bar::action::Action;
 use crate::render::ui::{Align, BLUE, Font, ORANGE, Ui, rect};
@@ -27,11 +28,16 @@ const NEXT: u32 = 2;
 const TODAY: u32 = 3;
 const NOTIFICATIONS: u32 = 4;
 const SETTINGS: u32 = 5;
+const DETAILS: u32 = 6;
+/// The first of the 42 days in sight.
+const DAY: u32 = 100;
 
 pub struct Calendar {
     year: i32,
     /// 1..=12
     month: i32,
+    /// The day the top is about, counted like `days`. Stays when the month changes.
+    chosen: i32,
     /// When the month last changed, and towards which side.
     turned: Option<(Instant, f32)>,
     /// Of the 42 days in sight.
@@ -50,6 +56,34 @@ pub fn days(y: i32, m: i32, d: i32) -> i32 {
     let yoe = y.rem_euclid(400);
     let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// The other way round: year, month and day.
+fn date(day: i32) -> (i32, i32, i32) {
+    let z = day + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let m = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * m + 2) / 5 + 1, if m < 10 { m + 3 } else { m - 9 });
+    (era * 400 + yoe + (m <= 2) as i32, m, d)
+}
+
+fn distance(days: i32) -> String {
+    match days {
+        0 => "Hôm nay".into(),
+        1 => "Ngày mai".into(),
+        -1 => "Hôm qua".into(),
+        n if n > 0 => format!("Còn {n} ngày"),
+        n => format!("{} ngày trước", -n),
+    }
+}
+
+/// The page about a day on the site the user reads.
+fn details(day: i32) -> String {
+    let (y, m, d) = date(day);
+    format!("https://www.xemlicham.com/am-lich/nam/{y}/thang/{m}/ngay/{d}")
 }
 
 /// 0 = Monday.
@@ -83,14 +117,24 @@ fn shift(year: i32, month: i32, by: i32) -> (i32, i32) {
 
 impl Calendar {
     pub fn new() -> Calendar {
-        let (year, month, _) = today();
-        Calendar { year, month, turned: None, lunar: lunar_page(year, month) }
+        let (year, month, day) = today();
+        Calendar { year, month, chosen: days(year, month, day), turned: None, lunar: lunar_page(year, month) }
     }
 
     fn go(&mut self, by: i32) {
         (self.year, self.month) = shift(self.year, self.month, by);
         self.turned = Some((Instant::now(), by.signum() as f32));
         self.lunar = lunar_page(self.year, self.month);
+    }
+
+    /// Make the top about `day`, and turn to its month.
+    fn choose(&mut self, day: i32) {
+        self.chosen = day;
+        let (y, m, _) = date(day);
+        let by = (y * 12 + m) - (self.year * 12 + self.month);
+        if by != 0 {
+            self.go(by);
+        }
     }
 
     /// How far the slide is from done, 1..0, slowing down towards the end.
@@ -108,13 +152,18 @@ impl View for Calendar {
         let (y, m, d) = today();
         let now = days(y, m, d);
         const NAMES: [&str; 7] = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"];
+        let (y, m, d) = date(self.chosen);
+        let l = Lunar::of(self.chosen);
+        let (x, w) = (PAD + 4.0, W - 2.0 * PAD - 8.0);
         ui.ink(0.95);
-        ui.text(NAMES[weekday(now) as usize], Font::Title, Align::Left, rect(PAD + 4.0, 14.0, W, 24.0));
+        ui.text(&format!("{}, {d:02}/{m:02}/{y}", NAMES[weekday(self.chosen) as usize]), Font::Title, Align::Left, rect(x, 12.0, w, 24.0));
         ui.ink(0.65);
-        ui.text(&format!("{d} tháng {m}, {y}"), Font::Body, Align::Left, rect(PAD + 4.0, 37.0, W, 18.0));
-        let l = Lunar::of(now);
-        let text = format!("{} tháng {}{} âm lịch, năm {}", l.day, l.month, if l.leap { " nhuận" } else { "" }, l.year_name());
-        ui.text(&text, Font::Body, Align::Left, rect(PAD + 4.0, 55.0, W, 18.0));
+        ui.text(&distance(self.chosen - now), Font::Body, Align::Right, rect(x, 13.0, w, 24.0));
+        ui.text(&format!("{}/{}{} âm lịch", l.day, l.month, if l.leap { " nhuận" } else { "" }), Font::Body, Align::Left, rect(x, 38.0, w, 18.0));
+        ui.text(&format!("Ngày {}, tháng {}, năm {}", day_name(self.chosen), l.month_name(), l.year_name()), Font::Body, Align::Left, rect(x, 57.0, w + 8.0, 18.0));
+        let r = rect(W - PAD - 26.0, 35.0, 26.0, 24.0);
+        ui.button(r, DETAILS, 7.0);
+        ui.text("\u{E8A7}", Font::SmallGlyph, Align::Center, r);
 
         ui.button(rect(PAD, HEAD, 170.0, 28.0), TODAY, 8.0);
         ui.text(&format!("Tháng {}, {}", self.month, self.year), Font::Bold, Align::Left, rect(PAD + 6.0, HEAD, 160.0, 28.0));
@@ -144,9 +193,16 @@ impl View for Calendar {
                 };
                 let r = rect(PAD + dx + (i % 7) as f32 * CELL, TOP + (i / 7) as f32 * ROW, CELL, ROW);
                 let is_today = own && first + n == now;
+                let circle = rect(r.left + CELL / 2.0 - 21.0, r.top + 1.0, 42.0, 42.0);
                 if is_today {
                     ui.color(BLUE, a);
-                    ui.fill(rect(r.left + CELL / 2.0 - 21.0, r.top + 1.0, 42.0, 42.0), 21.0);
+                    ui.fill(circle, 21.0);
+                } else if first + n == self.chosen {
+                    ui.color(BLUE, a);
+                    ui.outline(circle, 21.0, 1.5);
+                }
+                ui.button(circle, DAY + i as u32, 21.0);
+                if is_today {
                     ui.color([1.0; 3], a);
                 } else {
                     ui.ink(a * match (own, i % 7 >= 5) {
@@ -183,15 +239,36 @@ impl View for Calendar {
             NEXT => self.go(1),
             NOTIFICATIONS => return Outcome::Do(Action::Press(&[VK_LWIN, VK_N])),
             SETTINGS => return Outcome::Do(Action::Open("ms-settings:dateandtime".into())),
+            DETAILS => return Outcome::Do(Action::Open(details(self.chosen))),
+            DAY.. => self.choose(first_shown(self.year, self.month) + (id - DAY) as i32),
             _ => {
-                let now = Calendar::new();
-                let by = (now.year * 12 + now.month) - (self.year * 12 + self.month);
-                if by != 0 {
-                    self.go(by);
-                }
+                let (y, m, d) = today();
+                self.choose(days(y, m, d));
             }
         }
         Outcome::Keep
+    }
+
+    /// The arrows walk the days as they are laid out, Tab passes over them.
+    fn step(&mut self, from: Option<u32>, k: VIRTUAL_KEY) -> Option<u32> {
+        match (from, k) {
+            (Some(id @ DAY..), _) => match (id - DAY, k) {
+                (_, VK_TAB) => Some(NOTIFICATIONS),
+                (1.., VK_LEFT) => Some(id - 1),
+                (..41, VK_RIGHT) => Some(id + 1),
+                (7.., VK_UP) => Some(id - 7),
+                (_, VK_UP) => Some(TODAY),
+                (..35, VK_DOWN) => Some(id + 7),
+                (_, VK_DOWN) => Some(NOTIFICATIONS),
+                _ => None,
+            },
+            (None, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) | (Some(TODAY | PREVIOUS | NEXT), VK_DOWN) => {
+                let at = self.chosen - first_shown(self.year, self.month);
+                Some(DAY + if (0..42).contains(&at) { at as u32 } else { 0 })
+            }
+            (Some(NOTIFICATIONS | SETTINGS), VK_UP) => Some(DAY + 35),
+            _ => None,
+        }
     }
 
     fn moving(&self) -> bool {
@@ -214,6 +291,27 @@ mod tests {
         assert_eq!(days(2100, 3, 1) - days(2100, 2, 1), 28);
         assert_eq!(weekday(days(2026, 12, 22)), 1, "a Tuesday");
         assert_eq!(weekday(days(2024, 2, 29)), 3, "a Thursday");
+    }
+
+    #[test]
+    fn dates_and_back() {
+        for n in days(1899, 12, 1)..days(2201, 2, 1) {
+            let (y, m, d) = date(n);
+            assert!(days(y, m, d) == n && (1..=12).contains(&m) && (1..=31).contains(&d), "{n}: {y}-{m}-{d}");
+        }
+        assert_eq!(date(days(2024, 2, 29)), (2024, 2, 29));
+        assert_eq!(details(days(2025, 7, 25)), "https://www.xemlicham.com/am-lich/nam/2025/thang/7/ngay/25");
+    }
+
+    #[test]
+    fn choosing_a_day_turns_to_its_month() {
+        let mut c = Calendar { year: 2026, month: 12, chosen: 0, turned: None, lunar: lunar_page(2026, 12) };
+        c.click(DAY + 41); // the grid starts on Monday 30 November
+        assert_eq!((date(c.chosen), c.year, c.month), ((2027, 1, 10), 2027, 1));
+        c.wheel(true);
+        assert_eq!((date(c.chosen), c.month), ((2027, 1, 10), 12), "the month alone changes nothing above");
+        assert_eq!(c.step(None, VK_DOWN), Some(DAY + 41));
+        assert_eq!((c.step(Some(DAY + 41), VK_DOWN), c.step(Some(DAY + 3), VK_UP)), (Some(NOTIFICATIONS), Some(TODAY)));
     }
 
     #[test]

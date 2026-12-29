@@ -46,10 +46,25 @@ impl Lunar {
 
     /// Such as "Bính Ngọ".
     pub fn year_name(&self) -> String {
-        const STEMS: [&str; 10] = ["Canh", "Tân", "Nhâm", "Quý", "Giáp", "Ất", "Bính", "Đinh", "Mậu", "Kỷ"];
-        const BRANCHES: [&str; 12] = ["Thân", "Dậu", "Tuất", "Hợi", "Tý", "Sửu", "Dần", "Mão", "Thìn", "Tỵ", "Ngọ", "Mùi"];
-        format!("{} {}", STEMS[self.year.rem_euclid(10) as usize], BRANCHES[self.year.rem_euclid(12) as usize])
+        name(self.year + 6, self.year + 8)
     }
+
+    /// A leap month has the name of the one before it.
+    pub fn month_name(&self) -> String {
+        name(self.year * 12 + self.month + 3, self.month + 1)
+    }
+}
+
+/// Of a day counted from 1970-01-01: the names of days repeat every 60, whatever the month.
+pub fn day_name(day: i32) -> String {
+    name(day + EPOCH + 9, day + EPOCH + 1)
+}
+
+/// Stem and branch, counted on from Giáp Tý.
+fn name(stem: i32, branch: i32) -> String {
+    const STEMS: [&str; 10] = ["Giáp", "Ất", "Bính", "Đinh", "Mậu", "Kỷ", "Canh", "Tân", "Nhâm", "Quý"];
+    const BRANCHES: [&str; 12] = ["Tý", "Sửu", "Dần", "Mão", "Thìn", "Tỵ", "Ngọ", "Mùi", "Thân", "Dậu", "Tuất", "Hợi"];
+    format!("{} {}", STEMS[stem.rem_euclid(10) as usize], BRANCHES[branch.rem_euclid(12) as usize])
 }
 
 /// First day of the month that has the winter solstice of `year` in it.
@@ -143,5 +158,9 @@ mod tests {
         assert_eq!((today.day, today.month, today.year_name().as_str()), (20, 11, "Bính Ngọ"));
         assert_eq!(of(2024, 9, 17), Lunar { day: 15, month: 8, leap: false, year: 2024 }, "mid-autumn");
         assert_eq!(of(2024, 9, 17).year_name(), "Giáp Thìn");
+        // As on xemlicham.com, the second one in a leap month.
+        for (y, m, d, day, month) in [(2026, 12, 29, "Đinh Sửu", "Canh Tý"), (2025, 7, 25, "Ất Mùi", "Quý Mùi")] {
+            assert_eq!((day_name(days(y, m, d)).as_str(), of(y, m, d).month_name().as_str()), (day, month));
+        }
     }
 }

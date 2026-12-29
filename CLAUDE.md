@@ -165,6 +165,8 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Cửa sổ của vài ứng dụng Store (Photos) không khai AUMID, và exe của chúng không có icon: hỏi tiến trình (`package_aumid` trong `apps.rs`).
 - Âm lịch tự tính theo UTC+7 (`panel/lunar.rs`). Đừng thay bằng lịch của Windows: đó là lịch Trung Quốc (UTC+8), có năm lệch Tết (2007, 2030). Test đi từng ngày từ 1900 đến 2200:
   điểm sóc thật có thể lệch gần một ngày so với chu kỳ đều, về cả hai phía.
+- Đầu bảng lịch nói về ngày đang chọn (`Calendar::chosen`); việc theo ngày sau này gắn vào đó. Chi tiết ngày âm (giờ hoàng đạo, ngày kỵ...) không tự làm: mở
+  `xemlicham.com/am-lich/nam/N/thang/N/ngay/N` theo ý người dùng (29/12/2026). Người dùng muốn phần đầu ít chữ.
 - Mở tệp phải kèm thư mục của nó (`open_with`): chương trình giải nén có thể tìm tệp của mình ở thư mục hiện hành.
 - Icon cho bảng Start xin đúng cỡ, không `BIGGERSIZEOK`: gần 200 icon cỡ 256 px sẽ vượt giới hạn RAM.
 - Phím Win: `system/winkey.rs` nuốt lần nhả phím, gửi Win + phím ảo 0xE8 (đã đăng ký hotkey) rồi mới nhả. Nhờ vậy Start gốc không mở và thanh được quyền
@@ -195,7 +197,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |
 | `start.ps1` | Chụp bảng Start: ghim, cuộn, tìm, menu chuột phải, menu nguồn. Chỉ chạy khi máy rảnh: mất tiêu điểm là bảng đóng |
 | `find.ps1` | Chụp bảng Start khi tìm tệp, thư mục, chương trình ngoài Start Menu, và RAM. `-Scale 1.5` như laptop, `-Exe` để so với bản khác. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
-| `calendar.ps1` | Chụp lịch tháng này, tháng có Tết và tháng nhuận. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
+| `calendar.ps1` | Chụp lịch tháng này, bấm hai ngày (một ngày của tháng sau), tháng có Tết và tháng nhuận. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `smooth.ps1` | Thời gian giữa các khung hình, số hình nền nhận được, RAM, CPU khi có sọc màu chạy sau kính. Tự chờ máy rảnh 45 giây. `start False`: ứng dụng ở trước giữ tiêu điểm, chạy lại |
 | `where.ps1` | RAM của thanh đang chạy nằm ở đâu: vùng nhớ, luồng, thư viện. Chỉ đọc |
 | `hang.ps1` | Làm bản thử treo thật hai lần: taskbar Windows tự trở lại, có tệp ghi chỗ kẹt, mở lại được; trước đó một phút không báo nhầm. Tự chờ máy rảnh 45 giây |

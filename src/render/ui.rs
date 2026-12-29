@@ -236,9 +236,15 @@ impl Ui<'_> {
     pub fn card(&self, r: D2D_RECT_F, radius: f32) {
         self.ink(if self.light { 0.06 } else { 0.10 });
         self.fill(r, radius);
-        let (r, radius) = (D2D_RECT_F { left: r.left + 0.5, top: r.top + 0.5, right: r.right - 0.5, bottom: r.bottom - 0.5 }, radius - 0.5);
         self.color([1.0; 3], if self.light { 0.55 } else { 0.16 });
-        unsafe { self.c.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, self.brush, 1.0, None) };
+        self.outline(r, radius, 1.0);
+    }
+
+    /// A line this wide along the inside of `r`.
+    pub fn outline(&self, r: D2D_RECT_F, radius: f32, width: f32) {
+        let (h, radius) = (width / 2.0, radius - width / 2.0);
+        let r = D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h };
+        unsafe { self.c.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, self.brush, width, None) };
     }
 
     /// Draw with `f` only inside `r`.
