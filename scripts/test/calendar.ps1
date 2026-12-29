@@ -11,6 +11,8 @@ try{
  BarClick ([int](47*$s)); Start-Sleep 1; "calendar $(PanelShown)"; PanelShot "$out\c0.png"
  # The middle of the fourth day in the third row, then the last one in sight, which is in the next month.
  $n=1; foreach($d in @(175,256),@(311,388)){$x,$y=$d|%{($_+22)*$s}; Send $p 0x200 $x $y; Send $p 0x202 $x $y; Start-Sleep -m 700; PanelShot "$out\c$n.png"; $n++}
+ # Right, right, down: the ring moves, nothing else is lit.
+ foreach($k in 0x27,0x27,0x28){Send $p 0x100 0 0 $k; Start-Sleep -m 100}; Start-Sleep -m 700; PanelShot "$out\c$n.png"; $n++
  foreach($t in $Turns){
   if($t){1..[math]::Abs($t)|%{Send $p 0x20A 0 0 $(if($t -gt 0){-120 -shl 16}else{120 -shl 16})}}
   Start-Sleep -m 700; PanelShot "$out\c$n.png"; $n++

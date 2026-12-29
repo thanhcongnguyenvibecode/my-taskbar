@@ -201,7 +201,12 @@ impl View for Calendar {
                     ui.color(BLUE, a);
                     ui.outline(circle, 21.0, 1.5);
                 }
-                ui.button(circle, DAY + i as u32, 21.0);
+                if first + n == self.chosen {
+                    // Marked well enough: no light under the mouse or the keys on top of that.
+                    ui.hits.push((circle, DAY + i as u32));
+                } else {
+                    ui.button(circle, DAY + i as u32, 21.0);
+                }
                 if is_today {
                     ui.color([1.0; 3], a);
                 } else {
@@ -246,26 +251,20 @@ impl View for Calendar {
         Outcome::Keep
     }
 
-    /// The arrows walk the days as they are laid out, Tab passes over them.
+    /// The arrows pick another day at once, wherever the mouse is; Tab walks the buttons around the days.
     fn step(&mut self, from: Option<u32>, k: VIRTUAL_KEY) -> Option<u32> {
-        match (from, k) {
-            (Some(id @ DAY..), _) => match (id - DAY, k) {
-                (_, VK_TAB) => Some(NOTIFICATIONS),
-                (1.., VK_LEFT) => Some(id - 1),
-                (..41, VK_RIGHT) => Some(id + 1),
-                (7.., VK_UP) => Some(id - 7),
-                (_, VK_UP) => Some(TODAY),
-                (..35, VK_DOWN) => Some(id + 7),
-                (_, VK_DOWN) => Some(NOTIFICATIONS),
-                _ => None,
-            },
-            (None, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) | (Some(TODAY | PREVIOUS | NEXT), VK_DOWN) => {
-                let at = self.chosen - first_shown(self.year, self.month);
-                Some(DAY + if (0..42).contains(&at) { at as u32 } else { 0 })
-            }
-            (Some(NOTIFICATIONS | SETTINGS), VK_UP) => Some(DAY + 35),
-            _ => None,
-        }
+        let by = match k {
+            VK_LEFT => -1,
+            VK_RIGHT => 1,
+            VK_UP => -7,
+            VK_DOWN => 7,
+            VK_TAB if matches!(from, Some(NEXT | DAY..)) => return Some(NOTIFICATIONS),
+            _ => return None,
+        };
+        let (y, m, _) = date(self.chosen);
+        // From a month without the chosen day they start at its first.
+        self.choose(if (y, m) == (self.year, self.month) { self.chosen + by } else { days(self.year, self.month, 1) });
+        Some(DAY + (self.chosen - first_shown(self.year, self.month)) as u32)
     }
 
     fn moving(&self) -> bool {
@@ -307,8 +306,10 @@ mod tests {
         assert_eq!((date(c.chosen), c.year, c.month), ((2027, 1, 10), 2027, 1));
         c.wheel(true);
         assert_eq!((date(c.chosen), c.month), ((2027, 1, 10), 12), "the month alone changes nothing above");
-        assert_eq!(c.step(None, VK_DOWN), Some(DAY + 41));
-        assert_eq!((c.step(Some(DAY + 41), VK_DOWN), c.step(Some(DAY + 3), VK_UP)), (Some(NOTIFICATIONS), Some(TODAY)));
+        assert_eq!((c.step(None, VK_DOWN), date(c.chosen)), (Some(DAY + 1), (2026, 12, 1)), "back in sight first");
+        assert_eq!((c.step(Some(NEXT), VK_RIGHT), date(c.chosen)), (Some(DAY + 2), (2026, 12, 2)));
+        assert_eq!((c.step(None, VK_UP), date(c.chosen), c.month), (Some(DAY + 30), (2026, 11, 25), 11), "into the month before");
+        assert_eq!((c.step(Some(DAY + 30), VK_TAB), date(c.chosen)), (Some(NOTIFICATIONS), (2026, 11, 25)));
     }
 
     #[test]
