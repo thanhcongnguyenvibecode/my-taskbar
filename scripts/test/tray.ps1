@@ -12,17 +12,18 @@ function Pump($ms){$t=(Get-Date).AddMilliseconds($ms);while((Get-Date) -lt $t){[
 function Cell($i){(31+42*($i%5)+22)*$s;(59+42*[math]::Floor($i/5)+22)*$s}
 $heard=New-Object Collections.ArrayList; $icons=@()
 try{
- StartBar $dev '--still'; $s=[W]::Scale(); $w=(Rect); $wide=$w.r-$w.l
+ StartBar $dev '--still'; $s=[W]::Scale(); $more=if(Get-CimInstance Win32_Battery){40}else{0} # the battery next to the speaker
+ $w=(Rect); $wide=$w.r-$w.l
  # Right of the arrow: one icon, the control centre, the clock.
- BarClick ([int](210*$s)); Start-Sleep 1; $p=[W]::Panel(); $w=(Rect)
+ BarClick ([int]((164+$more)*$s)); Start-Sleep 1; $p=[W]::Panel(); $w=(Rect)
  "own icons: panel $(PanelShown), bar as wide as before: $(($w.r-$w.l) -eq $wide)"; PanelShot "$out\t0.png"
- BarClick ([int](210*$s)); "again: panel $(PanelShown)"; StopBar; Start-Sleep 1
+ BarClick ([int]((164+$more)*$s)); "again: panel $(PanelShown)"; StopBar; Start-Sleep 1
  $env:SIM_TRAY='Thu '; StartBar $dev '--still'; $env:SIM_TRAY=$null
  $pictures='Information','Warning','Error','Question','Shield'
  $icons=1..9|%{$i=New-Object Windows.Forms.NotifyIcon; $i.Icon=New-Object Drawing.Icon ([Drawing.SystemIcons]::($pictures[$_%5])),16,16; if($_%2){$i.Icon=[Drawing.SystemIcons]::($pictures[$_%5])}; $i.Text="Thu $_"; $i.Visible=$true
   $i.add_MouseClick({param($o,$e)[void]$heard.Add("$($o.Text) $($e.Button)")}); $i.add_MouseDoubleClick({param($o,$e)[void]$heard.Add("$($o.Text) double")}); $i}
  $menu=New-Object Windows.Forms.ContextMenuStrip; [void]$menu.Items.Add('Muc thu'); $icons[8].ContextMenuStrip=$menu; Pump 1500
- BarClick ([int](182*$s)); Pump 800; $p=[W]::Panel()
+ BarClick ([int]((136+$more)*$s)); Pump 800; $p=[W]::Panel()
  $x,$y=Cell 6; "nine of ours: panel $(PanelShown)"
  # By key: the real mouse is elsewhere, so a posted move is taken back at once.
  Send $p 0x100 0 0 0x27; Send $p 0x100 0 0 0x28; Pump 500; PanelShot "$out\t1.png"; Send $p 0x100 0 0 0x0D; Pump 400; "right, down, Enter (6): $($heard -join ', ')"; $heard.Clear()
@@ -32,7 +33,7 @@ try{
  # The panel stays as long as the menu: first one drawn by the app, then one of Windows, which keeps us until it closes.
  $x,$y=Cell 3; Send $p 0x204 $x $y; Send $p 0x205 $x $y; Pump 2000; "right on 9: $($heard -join ', '); its menu $($menu.Visible), panel $(PanelShown)"; PanelShot "$out\t3.png"
  $menu.Close(); Pump 1000; "menu closed: panel $(PanelShown)"
- BarClick ([int](182*$s)); Pump 800; $icons[1].ContextMenu=New-Object Windows.Forms.ContextMenu (,[Windows.Forms.MenuItem[]]@(New-Object Windows.Forms.MenuItem 'Muc thu'))
+ BarClick ([int]((136+$more)*$s)); Pump 800; $icons[1].ContextMenu=New-Object Windows.Forms.ContextMenu (,[Windows.Forms.MenuItem[]]@(New-Object Windows.Forms.MenuItem 'Muc thu'))
  $t=New-Object Windows.Forms.Timer; $t.Interval=2000; $script:during='no menu'; $t.add_Tick({$t.Stop(); $script:during="panel $(PanelShown)"; [void][M.E]::EndMenu()}); $t.Start()
  $x,$y=Cell 1; Send $p 0x204 $x $y; Send $p 0x205 $x $y; Pump 3200; "menu of Windows: $during; closed: panel $(PanelShown)"
  Get-Process my-taskbar|%{"private {0:n1} MB" -f ($_.PrivateMemorySize64/1MB)}

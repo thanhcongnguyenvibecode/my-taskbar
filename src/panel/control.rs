@@ -1,6 +1,8 @@
 //! The control centre: every switch of Windows' quick settings, laid out like the one of macOS.
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 use super::{Outcome, View};
@@ -8,6 +10,7 @@ use crate::bar::action::Action;
 use crate::render::ui::{Align, BLUE, Font, GREEN, ORANGE, Ui, rect};
 use crate::system::brightness::{Screen, known};
 use crate::system::controls::{Command, Controls, State, power, saving};
+use crate::system::sound::Form;
 
 const W: f32 = 348.0;
 const PAD: f32 = 16.0;
@@ -46,6 +49,18 @@ const CAPTIONS: u32 = 19;
 const ACCESS: u32 = 20;
 /// One for each screen from here on.
 const BRIGHTNESS: u32 = 100;
+const BACK: u32 = 21;
+const SOUND_SETTINGS: u32 = 22;
+/// One for each device, and two for each program that plays something.
+const DEVICE: u32 = 200;
+const LOUD: u32 = 300;
+const HUSH: u32 = 400;
+
+// The page with the sound devices.
+const HEAD: f32 = 52.0;
+const LABEL: f32 = 28.0;
+const LINE: f32 = 40.0;
+const TRACK: f32 = 50.0;
 
 /// The round buttons in order: id, glyph, name, colour while on.
 const ROUNDS: [(u32, &str, &str, [f32; 3]); 10] = [
@@ -63,17 +78,19 @@ const ROUNDS: [(u32, &str, &str, [f32; 3]); 10] = [
 
 pub struct Control {
     controls: Controls,
+    /// What is shown.
+    now: State,
+    /// Of the apps on the bar, by exe.
+    icons: Vec<(String, ID2D1Bitmap)>,
+    /// Shows the sound devices instead, scrolled by this much.
+    sound_page: Option<f32>,
     /// A slider for each, while the panel is open.
     screens: Vec<Screen>,
 }
 
 impl Control {
-    pub fn new(notify: HWND) -> Control {
-        Control { controls: Controls::start(notify), screens: known().into_iter().take(SCREENS).collect() }
-    }
-
-    fn state(&self) -> State {
-        self.controls.state.lock().unwrap().clone()
+    pub fn new(notify: HWND, icons: Vec<(String, ID2D1Bitmap)>) -> Control {
+        Control { controls: Controls::start(notify), now: State::default(), icons, sound_page: None, screens: known().into_iter().take(SCREENS).collect() }
     }
 
     fn sound(&self) -> f32 {
@@ -93,20 +110,28 @@ impl Control {
     }
 
     /// Show the change now; the device follows.
-    fn set(&self, c: Command) {
-        let mut s = self.controls.state.lock().unwrap();
-        match c {
-            Command::Volume(v) => s.volume = Some((v, false)),
-            Command::Mute(m) => s.volume = s.volume.map(|v| (v.0, m)),
-            Command::Brightness(key, b) => s.screens.iter_mut().filter(|d| d.key == key).for_each(|d| d.level = b),
-            Command::Wifi(on) => s.wifi = Some(on),
-            Command::Bluetooth(on) => s.bluetooth = Some(on),
-            Command::Airplane(on) => s.airplane = Some(on),
-            Command::Hotspot(on) => s.hotspot = Some(on),
-            Command::Night(on) => s.night = Some(on),
-        }
-        drop(s);
+    fn set(&mut self, c: Command) {
+        change(&mut self.now, c);
+        // Here too: if the device does not follow, that is news.
+        change(&mut self.controls.state.lock().unwrap(), c);
         self.controls.send(c);
+    }
+}
+
+fn change(s: &mut State, c: Command) {
+    match c {
+        Command::Sound(_) => {}
+        Command::Choose(key) => s.devices.iter_mut().for_each(|d| d.chosen = d.key == key),
+        Command::Louder(key, v) => s.playing.iter_mut().filter(|p| p.key == key).for_each(|p| (p.level, p.muted) = (v, false)),
+        Command::Hush(key, on) => s.playing.iter_mut().filter(|p| p.key == key).for_each(|p| p.muted = on),
+        Command::Volume(v) => s.volume = Some((v, false)),
+        Command::Mute(m) => s.volume = s.volume.map(|v| (v.0, m)),
+        Command::Brightness(key, b) => s.screens.iter_mut().filter(|d| d.key == key).for_each(|d| d.level = b),
+        Command::Wifi(on) => s.wifi = Some(on),
+        Command::Bluetooth(on) => s.bluetooth = Some(on),
+        Command::Airplane(on) => s.airplane = Some(on),
+        Command::Hotspot(on) => s.hotspot = Some(on),
+        Command::Night(on) => s.night = Some(on),
     }
 }
 
@@ -161,6 +186,10 @@ fn slider(ui: &mut Ui, y: f32, id: u32, name: &str, (left, right): (f32, f32), a
     let value = at.map_or("Không hỗ trợ".into(), |v| format!("{}%", (v * 100.0).round()));
     ui.text(&value, Font::Small, Align::Right, rect(W - PAD - 116.0, y + 8.0, 100.0, 18.0));
     let (x, w, mid) = (PAD + left, INNER - left - right, y + 44.0);
+    track(ui, (x, mid, w), id, at);
+}
+
+fn track(ui: &mut Ui, (x, mid, w): (f32, f32, f32), id: u32, at: Option<f32>) {
     ui.ink(0.20);
     ui.fill(rect(x, mid - 3.0, w, 6.0), 3.0);
     let Some(v) = at else { return };
@@ -192,6 +221,102 @@ pub fn battery_glyph(percent: u32, plugged: bool) -> char {
     .unwrap()
 }
 
+impl Control {
+    /// Height of all that can be scrolled on the page with the devices.
+    fn long(&self) -> f32 {
+        LABEL + self.now.devices.len() as f32 * LINE + 10.0 + LABEL + self.now.playing.len().max(1) as f32 * TRACK + 8.0
+    }
+
+    /// Where it is seen.
+    fn window(&self) -> D2D_RECT_F {
+        let foot = self.foot();
+        rect(0.0, HEAD, W, foot - HEAD)
+    }
+
+    fn paint_sound(&self, ui: &mut Ui, top: f32) {
+        ui.button(rect(PAD - 4.0, 12.0, 34.0, 34.0), BACK, 17.0);
+        ui.text("\u{E72B}", Font::Glyph, Align::Center, rect(PAD - 4.0, 12.0, 34.0, 34.0));
+        ui.text("Âm thanh", Font::Title, Align::Left, rect(PAD + 40.0, 12.0, 200.0, 34.0));
+
+        let window = self.window();
+        let first = ui.hits.len();
+        ui.clip(window, |ui| {
+            let label = |ui: &Ui, y: f32, t: &str| {
+                ui.ink(0.6);
+                ui.text(t, Font::Small, Align::Left, rect(PAD + 6.0, y, INNER, LABEL - 4.0));
+            };
+            let mut y = HEAD - top;
+            label(ui, y, "Phát ra ở");
+            y += LABEL;
+            for (i, d) in self.now.devices.iter().enumerate() {
+                let r = rect(PAD, y + 1.0, INNER, LINE - 2.0);
+                if d.chosen {
+                    ui.card(r, 14.0);
+                }
+                ui.button(r, DEVICE + i as u32, 14.0);
+                let glyph = match d.form {
+                    Form::Speaker => "\u{E7F5}",
+                    Form::Headphones => "\u{E7F6}",
+                    Form::Screen => "\u{E7F4}",
+                };
+                ui.text(glyph, Font::Glyph, Align::Center, rect(PAD + 8.0, y, 28.0, LINE));
+                ui.text(&d.name, if d.chosen { Font::Bold } else { Font::Body }, Align::Left, rect(PAD + 46.0, y, INNER - 86.0, LINE));
+                if d.chosen {
+                    ui.color(BLUE, 1.0);
+                    ui.fill(rect(W - PAD - 32.0, y + LINE / 2.0 - 10.0, 20.0, 20.0), 10.0);
+                    ui.color([1.0; 3], 1.0);
+                    ui.text("\u{E73E}", Font::SmallGlyph, Align::Center, rect(W - PAD - 32.0, y + LINE / 2.0 - 10.0, 20.0, 20.0));
+                }
+                y += LINE;
+            }
+            y += 10.0;
+            label(ui, y, "Âm lượng từng ứng dụng");
+            y += LABEL;
+            if self.now.playing.is_empty() {
+                ui.ink(0.6);
+                ui.text("Chưa có ứng dụng nào phát âm thanh", Font::Body, Align::Center, rect(PAD, y, INNER, TRACK));
+            }
+            for (i, p) in self.now.playing.iter().enumerate() {
+                let icon = rect(PAD + 4.0, y + 7.0, 36.0, 36.0);
+                ui.button(icon, HUSH + i as u32, 11.0);
+                match self.icons.iter().find(|x| !p.exe.is_empty() && x.0 == p.exe) {
+                    Some((_, b)) => ui.image(b, rect(icon.left + 6.0, icon.top + 6.0, 24.0, 24.0)),
+                    None => ui.text(if p.exe.is_empty() { "\u{E770}" } else { "\u{ECAA}" }, Font::Glyph, Align::Center, icon),
+                }
+                let level = if p.muted { 0.0 } else { p.level };
+                let (x, w) = (PAD + 50.0, INNER - 62.0);
+                ui.ink(if p.muted { 0.5 } else { 0.95 });
+                ui.text(&p.name, Font::Body, Align::Left, rect(x, y + 5.0, w - 70.0, 18.0));
+                ui.ink(0.6);
+                let value = if p.muted { "Tắt tiếng".into() } else { format!("{}%", (level * 100.0).round()) };
+                ui.text(&value, Font::Small, Align::Right, rect(x + w - 66.0, y + 5.0, 66.0, 18.0));
+                track(ui, (x, y + 34.0, w), LOUD + i as u32, Some(level));
+                y += TRACK;
+            }
+        });
+        // What is scrolled out of sight cannot be pressed.
+        let mut n = 0;
+        ui.hits.retain_mut(|(r, _)| {
+            n += 1;
+            if n > first {
+                (r.top, r.bottom) = (r.top.max(window.top), r.bottom.min(window.bottom));
+            }
+            r.bottom > r.top
+        });
+        let (long, high) = (self.long(), window.bottom - window.top);
+        if long > high {
+            ui.ink(0.3);
+            ui.fill(rect(W - 7.0, HEAD + top / long * high, 3.0, high / long * high), 1.5);
+        }
+
+        let y = window.bottom + 6.0;
+        ui.ink(0.12);
+        ui.fill(rect(PAD, window.bottom, INNER, 1.0), 0.0);
+        ui.button(rect(PAD, y, INNER, 36.0), SOUND_SETTINGS, 18.0);
+        ui.text("Cài đặt âm thanh của Windows", Font::Body, Align::Center, rect(PAD, y, INNER, 36.0));
+    }
+}
+
 impl View for Control {
     fn size(&self) -> (f32, f32) {
         (W, self.foot() + 54.0)
@@ -202,7 +327,10 @@ impl View for Control {
     }
 
     fn paint(&self, ui: &mut Ui) {
-        let s = self.state();
+        if let Some(top) = self.sound_page {
+            return self.paint_sound(ui, top);
+        }
+        let s = &self.now;
         let online = s.wifi == Some(true) && !s.network.is_empty();
         if s.wifi.is_none() && !s.network.is_empty() {
             pill(ui, PAD, (WIFI, NETWORKS), "\u{E839}", "Mạng dây", None, &s.network);
@@ -225,8 +353,7 @@ impl View for Control {
         if s.volume.is_some() {
             ui.button(speaker, MUTE, 15.0);
         }
-        ui.ink(0.8);
-        ui.text(if muted { "\u{E74F}" } else { "\u{E767}" }, Font::Glyph, Align::Center, speaker);
+        ui.speaker(rect(speaker.left + 5.0, speaker.top + 5.0, 20.0, 20.0), s.volume);
         let output = rect(W - PAD - 40.0, sound + 29.0, 30.0, 30.0);
         ui.button(output, OUTPUT, 15.0);
         ui.text("\u{E7F5}", Font::Glyph, Align::Center, output);
@@ -264,7 +391,14 @@ impl View for Control {
     }
 
     fn click(&mut self, id: u32) -> Outcome {
-        let s = self.state();
+        let s = &self.now;
+        let nth = |from: u32| id.checked_sub(from).map(|i| i as usize);
+        if let Some(p) = nth(HUSH).and_then(|i| s.playing.get(i)) {
+            return self.toggle(Command::Hush(p.key, !p.muted));
+        }
+        if let Some(d) = nth(DEVICE).and_then(|i| s.devices.get(i)) {
+            return self.toggle(Command::Choose(d.key));
+        }
         Outcome::Do(match id {
             WIFI => return self.toggle(Command::Wifi(s.wifi != Some(true))),
             BLUETOOTH => return self.toggle(Command::Bluetooth(s.bluetooth != Some(true))),
@@ -292,7 +426,15 @@ impl View for Control {
             ACCESS => Action::Open("ms-settings:easeofaccess".into()),
             NETWORKS => Action::Open(if s.wifi.is_some() { "ms-settings:network-wifi" } else { "ms-settings:network-status" }.into()),
             DEVICES => Action::Open("ms-settings:bluetooth".into()),
-            OUTPUT => Action::Press(&[VK_LWIN, VK_LCONTROL, VK_V]),
+            OUTPUT => {
+                self.sound_page = Some(0.0);
+                return self.toggle(Command::Sound(true));
+            }
+            BACK => {
+                self.sound_page = None;
+                return self.toggle(Command::Sound(false));
+            }
+            SOUND_SETTINGS => Action::Open("ms-settings:sound".into()),
             BATTERY => Action::Open("ms-settings:powersleep".into()),
             SETTINGS => Action::Open("ms-settings:".into()),
             _ => return Outcome::Keep,
@@ -300,10 +442,13 @@ impl View for Control {
     }
 
     fn slides(&self, id: u32) -> bool {
-        id == VOLUME || self.screen(id).is_some()
+        id == VOLUME || self.screen(id).is_some() || (LOUD..HUSH).contains(&id)
     }
 
     fn slide(&mut self, id: u32, at: f32) {
+        if let Some(p) = id.checked_sub(LOUD).and_then(|i| self.now.playing.get(i as usize)) {
+            return self.set(Command::Louder(p.key, at));
+        }
         match self.screen(id) {
             Some(d) => self.set(Command::Brightness(d.key, at)),
             None => self.set(Command::Volume(at)),
@@ -311,20 +456,40 @@ impl View for Control {
     }
 
     fn position(&self, id: u32) -> f32 {
-        let s = self.state();
+        let s = &self.now;
+        if let Some(p) = id.checked_sub(LOUD).and_then(|i| s.playing.get(i as usize)) {
+            return p.level;
+        }
         match self.screen(id) {
             Some(d) => s.screens.iter().find(|n| n.key == d.key).unwrap_or(d).level,
             None => s.volume.map_or(0.0, |v| v.0),
         }
     }
 
+    fn refresh(&mut self) {
+        self.now = self.controls.state.lock().unwrap().clone();
+        let most = self.most();
+        self.sound_page = self.sound_page.map(|t| t.min(most));
+    }
+
     fn wheel(&mut self, up: bool) {
+        let most = self.most();
+        if let Some(top) = &mut self.sound_page {
+            *top = (*top + if up { -LINE } else { LINE }).clamp(0.0, most);
+            return;
+        }
         self.slide(VOLUME, (self.position(VOLUME) + if up { 0.02 } else { -0.02 }).clamp(0.0, 1.0));
     }
 }
 
 impl Control {
-    fn toggle(&self, c: Command) -> Outcome {
+    /// The furthest the page with the devices can be scrolled.
+    fn most(&self) -> f32 {
+        let r = self.window();
+        (self.long() - (r.bottom - r.top)).max(0.0)
+    }
+
+    fn toggle(&mut self, c: Command) -> Outcome {
         self.set(c);
         Outcome::Keep
     }
@@ -332,7 +497,39 @@ impl Control {
 
 #[cfg(test)]
 mod tests {
-    use super::battery_glyph;
+    use super::*;
+    use crate::render::ui::picture;
+    use crate::system::sound::{Device, Playing};
+
+    /// Both pages, as pictures in target\test. `cargo test pictures -- --ignored`
+    #[test]
+    #[ignore]
+    fn pictures() {
+        let mut c = Control::new(HWND::default(), vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        c.refresh();
+        c.screens = vec![Screen { key: 1, name: "DELL P2723D".into(), level: 0.75 }];
+        let shot = |c: &Control, name: &str, light: bool| {
+            let (w, h) = c.size();
+            picture(&format!("target/test/{name}.png"), (w, h), 2.0, light, |ui| c.paint(ui));
+        };
+        shot(&c, "control-main", false);
+        c.sound_page = Some(0.0);
+        let device = |key, name: &str, form| Device { key, name: name.into(), form, chosen: key == 2 };
+        c.now.devices = vec![device(1, "Speakers (Realtek(R) Audio)", Form::Speaker), device(2, "Speakers (UGREEN HiTune Max5c)", Form::Headphones), device(3, "Realtek Digital Output (Realtek(R) Audio)", Form::Screen)];
+        let app = |name: &str, level, muted| Playing { key: 0, name: name.into(), exe: name.into(), level, muted };
+        c.now.playing = vec![app("Google Chrome", 0.8, false), app("Zalo", 1.0, true), Playing { exe: String::new(), ..app("Âm thanh hệ thống", 0.4, false) }];
+        shot(&c, "control-sound", false);
+        c.wheel(false);
+        c.wheel(false);
+        c.wheel(false);
+        shot(&c, "control-sound-end", true);
+        picture("target/test/speaker.png", (180.0, 36.0), 4.0, false, |ui| {
+            for (i, now) in [None, Some((0.3, true)), Some((0.0, false)), Some((0.3, false)), Some((0.9, false))].into_iter().enumerate() {
+                ui.speaker(rect(8.0 + 36.0 * i as f32, 7.0, 21.0, 21.0), now);
+            }
+        });
+    }
 
     #[test]
     fn battery_glyphs() {

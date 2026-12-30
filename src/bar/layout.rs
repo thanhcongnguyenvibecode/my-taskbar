@@ -7,8 +7,9 @@ pub const ICON: f32 = 30.0;
 pub const CELL: f32 = 38.0;
 const PAD: f32 = 8.0;
 const SEP: f32 = 13.0;
-const SPEAKER: f32 = 30.0;
-const STATUS: f32 = 52.0;
+/// The speaker, alone or with the battery next to it.
+pub const SPEAKER: f32 = 36.0;
+pub const BATTERY: f32 = 40.0;
 const CLOCK: f32 = 78.0;
 const CHEVRON: f32 = 28.0;
 const TRAY_CELL: f32 = 28.0;
@@ -34,8 +35,7 @@ pub enum Kind {
     /// Opens the panel with the other tray icons.
     Chevron,
     Tray(usize),
-    /// The volume: dragged sideways or turned with the wheel.
-    Speaker,
+    /// Opens the control centre. Dragged sideways or turned with the wheel it is the volume.
     Status,
     Clock,
 }
@@ -55,13 +55,13 @@ pub struct Slot {
     pub w: f32,
 }
 
-/// The bar at rest, and its width. `status`: with the volume and the button of the control centre.
-pub fn slots(apps: usize, chevron: bool, tray: usize, status: bool, s: f32) -> (Vec<Slot>, f32) {
+/// The bar at rest, and its width. `status`: width of the button of the control centre, dip, if there is one.
+pub fn slots(apps: usize, chevron: bool, tray: usize, status: Option<f32>, s: f32) -> (Vec<Slot>, f32) {
     let mut x = PAD * s;
     let mut out = vec![];
     let icons = std::iter::once(Kind::Start).chain((0..apps).map(Kind::App)).map(|k| (k, CELL));
     let tray = chevron.then_some((Kind::Chevron, CHEVRON)).into_iter().chain((0..tray).map(|i| (Kind::Tray(i), TRAY_CELL)));
-    for (kind, w) in icons.chain([(Kind::Sep, SEP)]).chain(tray).chain(status.then_some([(Kind::Speaker, SPEAKER), (Kind::Status, STATUS)]).into_iter().flatten()).chain([(Kind::Clock, CLOCK)]) {
+    for (kind, w) in icons.chain([(Kind::Sep, SEP)]).chain(tray).chain(status.map(|w| (Kind::Status, w))).chain([(Kind::Clock, CLOCK)]) {
         out.push(Slot { kind, x, w: w * s });
         x += w * s;
     }
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn magnify_keeps_the_point_under_the_cursor() {
-        let (base, width) = slots(6, true, 3, true, 1.5);
+        let (base, width) = slots(6, true, 3, Some(SPEAKER + BATTERY), 1.5);
         for cursor in [0.0, 40.0, 171.3, 300.0, width] {
             let (out, l, r) = magnify(&base, width, cursor, 1.0, 1.5);
             assert!(l <= 0.0 && r >= width);
@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn small_buttons_stay_put_while_icons_shrink_back() {
-        let (base, width) = slots(6, true, 2, true, 1.0);
+        let (base, width) = slots(6, true, 2, Some(SPEAKER), 1.0);
         let chevron = base.iter().find(|b| b.kind == Kind::Chevron).unwrap();
         for amount in [1.0, 0.5, 0.0] {
             let (out, ..) = magnify(&base, width, chevron.x + 10.0, amount, 1.0);
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn at_rest_nothing_moves() {
-        let (base, width) = slots(3, false, 0, false, 1.0);
+        let (base, width) = slots(3, false, 0, None, 1.0);
         let (out, l, r) = magnify(&base, width, 50.0, 0.0, 1.0);
         assert_eq!((l, r), (0.0, width));
         assert!(base.iter().zip(&out).all(|(a, b)| a.x == b.x && a.w == b.w));

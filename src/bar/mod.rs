@@ -46,7 +46,7 @@ use crate::render::gpu::{Glass, Gpu, Surface};
 use crate::render::ui::{Fonts, Ui, light_theme};
 use crate::system::apps::{self, App, Icon, Ident, WM_ICONS};
 use crate::system::brightness;
-use crate::system::controls::WM_CONTROLS;
+use crate::system::controls::{WM_CONTROLS, power};
 use crate::system::drop::{self, WM_DRAG};
 use crate::system::screenshot::{self, WM_SHOT};
 use crate::system::find::WM_FOUND;
@@ -80,7 +80,7 @@ const TIMER_UNPEEK: usize = 10;
 /// Above the strip the bar's glass sees its colour already this far up, dip: what scrolls there must not flicker in the
 /// bar's upper rim. Tooltips are higher.
 const CALM: f32 = 20.0;
-/// How far to drag the speaker from silence to the loudest, dip.
+/// How far to drag the button of the control centre from silence to the loudest, dip.
 const LOUDEST: f32 = 200.0;
 
 // Which panel is open, so that a second click on its button closes it.
@@ -105,6 +105,14 @@ enum Cross {
     Pins,
     /// The taskbar of Windows came or went.
     Layout,
+}
+
+/// The button of the control centre, held down: a click, until it moves far enough to be about the volume.
+struct Held {
+    /// Where on the screen it began, and how loud it was.
+    from: i32,
+    level: f32,
+    moved: bool,
 }
 
 pub struct Bar {
@@ -163,8 +171,8 @@ pub struct Bar {
     drag: Option<bool>,
     /// The volume. Only on the main screen.
     speaker: Option<Speaker>,
-    /// The speaker is held down: where on the screen that began, and how loud it was.
-    held: Option<(i32, f32)>,
+    /// That button is held down.
+    held: Option<Held>,
     /// Wheel movement short of a notch: touchpads send many small ones.
     turn: i32,
     foreground: HWND,
@@ -351,7 +359,8 @@ impl Bar {
     }
 
     fn slots(&self, s: f32) -> (Vec<Slot>, f32) {
-        slots(self.apps.len(), self.overflow, self.tray.len(), self.main, s)
+        let status = if power().is_some() { SPEAKER + BATTERY } else { SPEAKER };
+        slots(self.apps.len(), self.overflow, self.tray.len(), self.main.then_some(status), s)
     }
 
     fn drop_bitmaps(&mut self) {
@@ -614,44 +623,52 @@ impl Bar {
         self.point(p);
     }
 
-    /// The left button went down on the speaker: until it is let go, moving sideways sets the volume.
-    fn hold_speaker(&mut self) {
-        self.close_panel();
-        self.close_preview();
+    /// The left button went down on the button of the control centre.
+    fn hold_volume(&mut self) {
         if let Some((level, _)) = self.speaker.as_ref().and_then(Speaker::now) {
-            self.held = Some((cursor().x, level));
+            self.held = Some(Held { from: cursor().x, level, moved: false });
             unsafe { SetCapture(self.input) };
         }
-        self.relabel();
     }
 
-    fn drag_speaker(&mut self, x: i32) {
-        let (Some((from, level)), Some(v)) = (&mut self.held, &self.speaker) else { return };
-        if let Some(to) = speaker::dragged(*level, (x - *from) as f32, LOUDEST * self.s) {
-            v.set(to);
+    fn drag_volume(&mut self, x: i32) {
+        let (Some(h), Some(v)) = (&mut self.held, &self.speaker) else { return };
+        let Some(to) = speaker::dragged(h.level, (x - h.from) as f32, LOUDEST * self.s) else { return };
+        v.set(to);
+        if !std::mem::replace(&mut h.moved, true) {
+            self.close_panel();
+            self.close_preview();
+            self.tell_volume();
         }
     }
 
-    fn release_speaker(&mut self) {
-        self.held = None;
+    /// Returns whether it was about the volume.
+    fn let_go(&mut self) -> bool {
+        let moved = self.held.take().is_some_and(|h| h.moved);
         let _ = unsafe { ReleaseCapture() };
         let p = cursor();
         if unsafe { WindowFromPoint(p) } == self.input {
-            self.point(p);
-            unsafe {
-                let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.input, dwHoverTime: 0 });
+            if moved {
+                self.point(p);
             }
+            let _ = unsafe { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.input, dwHoverTime: 0 }) };
         } else {
             self.set_hover(false);
         }
+        moved
     }
 
-    /// Say what is under the mouse now.
-    fn relabel(&mut self) {
-        if self.hover && self.panel.owner().is_none() {
-            self.tip = self.hit().and_then(|k| Some((k, self.label(k)?)));
-        }
+    /// The volume changed: with the mouse on its button, say how loud it is.
+    fn tell_volume(&mut self) {
         self.dirty = true;
+        if self.hover && self.hit() == Some(Kind::Status) && self.panel.owner().is_none() {
+            let text = match self.speaker.as_ref().and_then(Speaker::now) {
+                None => "Không có loa".into(),
+                Some((_, true)) => "Đang tắt tiếng".into(),
+                Some((v, _)) => format!("Âm lượng {}%", (v * 100.0).round()),
+            };
+            self.tip = Some((Kind::Status, text));
+        }
     }
 
     /// Something is dragged to `at`, or away.
@@ -817,11 +834,6 @@ impl Bar {
             Kind::Tray(i) => self.tray.get(i).map(|t| t.0.tip.clone()).filter(|t| !t.is_empty())?,
             Kind::Chevron => "Icon ẩn".into(),
             Kind::Start => "Start".into(),
-            Kind::Speaker => match self.speaker.as_ref()?.now() {
-                None => "Không có loa".into(),
-                Some((_, true)) => "Đang tắt tiếng".into(),
-                Some((v, _)) => format!("Âm lượng {}%", (v * 100.0).round()),
-            },
             Kind::Status => "Trung tâm điều khiển".into(),
             Kind::Clock => "Lịch".into(),
             Kind::Sep => return None,
@@ -855,9 +867,12 @@ impl Bar {
             }
             (Some(Kind::Start), WM_LBUTTONUP) if open != Some(START) => self.open_start(),
             (Some(Kind::Start), WM_RBUTTONUP) => press(&[VK_LWIN, VK_X]),
-            (Some(Kind::Status), WM_LBUTTONUP) if open != Some(CONTROL) => self.open(Box::new(Control::new(self.input)), CONTROL),
+            (Some(Kind::Status), WM_LBUTTONUP) if open != Some(CONTROL) => {
+                let icons = self.apps.iter().filter_map(|a| if let Icon::Known(Some(b)) = &a.icon { Some((a.id.exe.clone(), b.clone())) } else { None }).collect();
+                self.open(Box::new(Control::new(self.input, icons)), CONTROL)
+            },
             (Some(Kind::Clock), WM_LBUTTONUP) if open != Some(CALENDAR) => self.open(Box::new(Calendar::new()), CALENDAR),
-            (Some(Kind::Speaker), WM_MBUTTONUP) => self.speaker.iter().for_each(Speaker::mute),
+            (Some(Kind::Status), WM_MBUTTONUP) => self.speaker.iter().for_each(Speaker::mute),
             (Some(Kind::App(i)), WM_LBUTTONUP) => self.activate(i),
             (Some(Kind::App(i)), WM_MBUTTONUP) => self.launch(i),
             (Some(Kind::App(i)), WM_RBUTTONUP) => {
@@ -1341,7 +1356,7 @@ impl Bar {
             WM_TIMER if e.w.0 == TIMER_SPRING => self.spring(),
             WM_TOASTS => self.show_toasts(),
             WM_TRAY => self.tray_changed(),
-            WM_CONTROLS => self.panel.dirty = true,
+            WM_CONTROLS if self.panel.owner() == Some(CONTROL) => self.panel.refresh(),
             WM_ICONS => {
                 for (id, px, image) in apps::loaded(self.input) {
                     let bitmap = image.and_then(|i| self.gpu.as_ref()?.bitmap(i.w, i.h, &i.px).ok()?.cast().ok());
@@ -1378,20 +1393,23 @@ impl Bar {
                 }
             }
             WM_UPDATE => (self.dirty, self.panel.dirty) = (true, true),
-            WM_SPEAKER if self.hit() == Some(Kind::Speaker) => self.relabel(),
-            WM_SPEAKER => self.dirty = true,
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if self.hit() == Some(Kind::Speaker) => self.hold_speaker(),
+            WM_SPEAKER => self.tell_volume(),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if self.hit() == Some(Kind::Status) => self.hold_volume(),
             WM_LBUTTONDBLCLK => self.double = true,
             // Let go where nobody could tell us, as under a question for administrator rights.
-            WM_MOUSEMOVE if self.held.is_some() && e.w.0 & MK_LBUTTON.0 as usize == 0 => self.release_speaker(),
+            WM_MOUSEMOVE if self.held.is_some() && e.w.0 & MK_LBUTTON.0 as usize == 0 => drop(self.let_go()),
             WM_MOUSEMOVE if self.held.is_some() => {
                 let mut p = e.point();
                 let _ = unsafe { ClientToScreen(self.input, &mut p) };
-                self.drag_speaker(p.x);
+                self.drag_volume(p.x);
             }
             WM_MOUSELEAVE if self.held.is_some() => {}
-            WM_LBUTTONUP if self.held.is_some() => self.release_speaker(),
-            WM_MOUSEWHEEL if self.hit() == Some(Kind::Speaker) => {
+            WM_LBUTTONUP if self.held.is_some() => {
+                if !self.let_go() {
+                    self.click(e.msg);
+                }
+            }
+            WM_MOUSEWHEEL if self.hit() == Some(Kind::Status) => {
                 self.turn += (e.w.0 >> 16) as i16 as i32;
                 let notches = self.turn / WHEEL_DELTA as i32;
                 self.turn %= WHEEL_DELTA as i32;

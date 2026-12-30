@@ -18,8 +18,8 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 - **Thông báo** của Windows và của Zalo hiện theo kiểu kính; bấm vào vẫn mở đúng nội dung như thông báo gốc. App tự vẽ thông báo khác: thêm vào `SELF_DRAWN` trong `src/system/toasts.rs`.
 - **Đồng hồ** mở lịch có ngày âm dưới mỗi ngày; mùng 1 và rằm tô cam, `N` là tháng nhuận (cuộn để đổi tháng, có nút mở Thông báo của Windows).
   Bấm một ngày để xem còn bao lâu và can chi của ngày, tháng, năm; nút bên cạnh mở ngày đó trên xemlicham.com.
-- **Loa:** giữ và kéo ngang hoặc lăn chuột để chỉnh âm lượng, bấm chuột giữa để tắt / bật tiếng.
-- **Pin** (máy không có pin: biểu tượng hai công tắc) mở trung tâm điều khiển. Bật / tắt ngay tại chỗ: Wi-Fi, Bluetooth, máy bay, phát Wi-Fi, ánh sáng ban đêm, âm lượng, độ sáng của từng màn hình đang sáng (màn hình rời phải hỗ trợ DDC/CI). Mở bảng hoặc trang của Windows: tiết kiệm pin, VPN, chiếu, truyền, chia sẻ, phụ đề, trợ năng, thiết bị âm thanh.
+- **Loa** (laptop: loa và pin) bấm để mở trung tâm điều khiển; giữ và kéo ngang hoặc lăn chuột để chỉnh âm lượng, bấm chuột giữa để tắt / bật tiếng.
+  Trong trung tâm điều khiển, bật / tắt ngay tại chỗ: Wi-Fi, Bluetooth, máy bay, phát Wi-Fi, ánh sáng ban đêm, âm lượng, thiết bị phát và âm lượng từng ứng dụng (nút ở cuối thanh âm thanh), độ sáng của từng màn hình đang sáng (màn hình rời phải hỗ trợ DDC/CI). Mở bảng hoặc trang của Windows: tiết kiệm pin, VPN, chiếu, truyền, chia sẻ, phụ đề, trợ năng.
 - **Dưới cửa sổ lớn**, dải trống ở đáy màn hình mang màu nền của cửa sổ ở mép dưới (một màu phẳng, không phản chiếu), không lộ hình nền.
 - **Chuột phải vào chỗ trống:** về màn hình chính (chọn lần nữa để các cửa sổ trở lại), Cài đặt Windows, Task Manager, ẩn / hiện taskbar Windows, tự chạy cùng Windows, cập nhật.
 - **Chụp màn hình:** thanh có trong ảnh khi dùng PrtSc, Win+PrtSc, Win+Shift+S hoặc Snipping Tool. Quay và chia sẻ màn hình thì không thấy thanh.

@@ -11,17 +11,6 @@ use crate::system::apps::Icon;
 use crate::system::controls::power;
 use crate::update;
 
-/// Waves for how loud it is; a cross when nothing can be heard.
-fn speaker_glyph(now: Option<(f32, bool)>) -> &'static str {
-    match now {
-        None | Some((_, true)) => "\u{E74F}",
-        Some((v, _)) if v < 0.005 => "\u{E992}",
-        Some((v, _)) if v < 0.34 => "\u{E993}",
-        Some((v, _)) if v < 0.67 => "\u{E994}",
-        _ => "\u{E995}",
-    }
-}
-
 impl Bar {
     pub(super) fn paint(&self, ui: &Ui) {
         let s = self.s;
@@ -62,25 +51,15 @@ impl Bar {
                         ui.image(b, rect((cx - side / 2.0).round(), (mid - side / 2.0).round(), side, side));
                     }
                 }
-                Kind::Speaker => {
-                    let now = self.speaker.as_ref().and_then(|v| v.now());
-                    ui.ink(if now.is_some() { 0.85 + 0.15 * heat } else { 0.35 });
-                    ui.text(speaker_glyph(now), Font::Glyph, Align::Center, cell);
-                }
                 Kind::Status => {
-                    ui.ink(0.95);
+                    let side = 21.0 * (1.0 + 0.08 * heat) * s;
+                    let at = x0 + SPEAKER / 2.0 * s;
+                    ui.speaker(rect(at - side / 2.0, mid - side / 2.0, side, side), self.speaker.as_ref().and_then(|v| v.now()));
                     if let Some((percent, plugged)) = power() {
-                        ui.text(&battery_glyph(percent, plugged).to_string(), Font::Glyph, Align::Center, rect(x0, top + 5.0 * s, slot.w, 20.0 * s));
-                        ui.text(&format!("{percent}%"), Font::Small, Align::Center, rect(x0, top + 23.0 * s, slot.w, 15.0 * s));
-                    } else {
-                        // Two switches, the sign of the control centre on macOS.
-                        for (y, right) in [(mid - 9.5 * s, false), (mid + 1.5 * s, true)] {
-                            let (w, h) = (19.0 * s, 8.5 * s);
-                            ui.ink(0.42);
-                            ui.fill(rect(cx - w / 2.0, y, w, h), h / 2.0);
-                            ui.ink(0.95);
-                            ui.fill(rect(if right { cx + w / 2.0 - h } else { cx - w / 2.0 }, y, h, h), h / 2.0);
-                        }
+                        let (x, w) = (x0 + (SPEAKER - 4.0) * s, BATTERY * s);
+                        ui.ink(0.95);
+                        ui.text(&battery_glyph(percent, plugged).to_string(), Font::Glyph, Align::Center, rect(x, top + 5.0 * s, w, 20.0 * s));
+                        ui.text(&format!("{percent}%"), Font::Small, Align::Center, rect(x, top + 23.0 * s, w, 15.0 * s));
                     }
                 }
                 Kind::Clock => {

@@ -1,4 +1,4 @@
-//! Airplane mode, mobile hotspot and night light. Windows documents only the hotspot; the other two are done the way
+//! Airplane mode, mobile hotspot, night light and the sound device. Windows documents only the hotspot; the others are done the way
 //! its own quick settings do them. Reading fails cleanly (`None`) where a Windows version does it differently.
 
 use std::ffi::c_void;
@@ -10,18 +10,21 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::core::*;
 
-/// Explorer's radio manager. Its methods 5 and 6 get and set "radios are on", the opposite of airplane mode.
-struct Radios(IUnknown, *mut c_void);
+/// An object of Windows with an interface that is not documented.
+struct Hidden(IUnknown, *mut c_void);
 
-impl Radios {
-    fn new() -> Result<Radios> {
-        const CLASS: GUID = GUID::from_u128(0x581333F6_28DB_41BE_BC7A_FF201F12F3F6);
-        const INTERFACE: GUID = GUID::from_u128(0xDB3AFBFB_08E6_46C6_AA70_BF9A34C30AB7);
+/// Explorer's radio manager. Its methods 5 and 6 get and set "radios are on", the opposite of airplane mode.
+const RADIOS: (GUID, GUID) = (GUID::from_u128(0x581333F6_28DB_41BE_BC7A_FF201F12F3F6), GUID::from_u128(0xDB3AFBFB_08E6_46C6_AA70_BF9A34C30AB7));
+/// What the sound settings use. Its method 13 chooses a device for one of three roles.
+const SOUND: (GUID, GUID) = (GUID::from_u128(0x870AF99C_171D_4F9E_AF0D_E63DF40C2BC9), GUID::from_u128(0xF8679F50_850A_41CF_9C72_430F290290C8));
+
+impl Hidden {
+    fn new((class, interface): (GUID, GUID)) -> Result<Hidden> {
         unsafe {
-            let any: IUnknown = CoCreateInstance(&CLASS, None, CLSCTX_ALL)?;
+            let any: IUnknown = CoCreateInstance(&class, None, CLSCTX_ALL)?;
             let mut p = std::ptr::null_mut();
-            any.query(&INTERFACE, &mut p).ok()?;
-            Ok(Radios(any, p))
+            any.query(&interface, &mut p).ok()?;
+            Ok(Hidden(any, p))
         }
     }
 
@@ -30,7 +33,7 @@ impl Radios {
     }
 }
 
-impl Drop for Radios {
+impl Drop for Hidden {
     fn drop(&mut self) {
         // `query` added a reference to the same object.
         let _ = &self.0;
@@ -39,7 +42,7 @@ impl Drop for Radios {
 }
 
 pub fn airplane() -> Option<bool> {
-    let r = Radios::new().ok()?;
+    let r = Hidden::new(RADIOS).ok()?;
     let (mut on, mut b, mut c) = (0i32, 0i32, 0i32);
     unsafe {
         let get: extern "system" fn(*mut c_void, *mut i32, *mut i32, *mut i32) -> HRESULT = std::mem::transmute(r.method(5));
@@ -49,10 +52,20 @@ pub fn airplane() -> Option<bool> {
 }
 
 pub fn set_airplane(on: bool) -> Result<()> {
-    let r = Radios::new()?;
+    let r = Hidden::new(RADIOS)?;
     unsafe {
         let set: extern "system" fn(*mut c_void, i32) -> HRESULT = std::mem::transmute(r.method(6));
         set(r.1, !on as i32).ok()
+    }
+}
+
+/// All sound goes to the device with this id from now on.
+pub fn set_output(id: &str) -> Result<()> {
+    let (h, id) = (Hidden::new(SOUND)?, HSTRING::from(id));
+    unsafe {
+        let choose: extern "system" fn(*mut c_void, PCWSTR, i32) -> HRESULT = std::mem::transmute(h.method(13));
+        // For ordinary sound, for music and films, for calls.
+        (0..3).try_for_each(|role| choose(h.1, PCWSTR(id.as_ptr()), role).ok())
     }
 }
 

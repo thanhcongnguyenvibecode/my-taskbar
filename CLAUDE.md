@@ -28,8 +28,8 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
-- Nút loa và độ sáng màn hình rời (30/12/2026, chưa phát hành): đã đọc và ghi lại đúng giá trị cũ trên Dell P2723D, chưa kéo thử trên thanh thật.
-  Laptop với màn hình rời (Second screen only, mở rộng, nhân đôi) và HDR thì chưa thử.
+- Trang âm thanh (30/12/2026, chưa phát hành): đọc đúng thiết bị và ứng dụng; mới "chọn lại" đúng thiết bị đang dùng, chưa đổi sang thiết bị khác, chưa kéo âm lượng từng ứng dụng.
+- Độ sáng màn hình rời và kéo / lăn âm lượng: người dùng đã thử trên PC, đều được. Laptop với màn hình rời (Second screen only, mở rộng, nhân đôi), HDR và nút loa kèm pin thì chưa.
 - RAM từ 1.4.0 trên laptop thật (150 %, hai card).
 - Bấm icon của app nhiều cửa sổ thì hiện bảng xem trước (1.3.9): chưa thử tự động trên thanh thật.
 - Xem trước cửa sổ: hơn 8 cửa sổ; cửa sổ chạy quyền quản trị. Người dùng thấy lần hiện đầu hơi chậm, nhưng chấp nhận (24/12/2026).
@@ -181,7 +181,8 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 
 - Độ sáng (`system/brightness.rs`): chỉ những màn hình đang sáng theo `QueryDisplayConfig`. Driver `\\.\LCD` có thể vẫn trả lời khi màn laptop đang tắt, nên không được hỏi nó trước.
   Màn hình rời trả lời qua cáp mất khoảng 60 ms, có cái lâu hơn: chỉ hỏi ở luồng riêng. Chiều cao bảng lấy từ lần đọc trước (`known`), đọc lại khi màn hình đổi.
-- Nút loa bấm trái không làm gì, theo ý người dùng (30/12/2026): trung tâm điều khiển đã có nút riêng.
+- Loa và trung tâm điều khiển là **một nút**, theo ý người dùng (30/12/2026): bấm thì mở, kéo ngang quá 6 dip hoặc lăn thì chỉnh âm lượng. Icon loa vẽ bằng `Ui::speaker`, không lấy từ font.
+- Chọn thiết bị phát (`switches::set_output`) dùng `IPolicyConfig`, giao diện Windows không công bố. Âm thanh vòm không có API: để ở trang của Windows.
 - Lệnh ẩn / hiện taskbar gốc phải là `ShowWindowAsync`: `ShowWindow` chờ Explorer, Explorer treo thì thanh treo theo.
 
 **Khi làm việc trong phiên trợ lý**
@@ -205,6 +206,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 
 | `scripts\test\` | Kiểm tra gì |
 |---|---|
+| `cargo test pictures -- --ignored` | Vẽ trung tâm điều khiển, trang âm thanh và icon loa ra `target\test\*.png` (nền phẳng, không có kính), không đụng màn hình: chạy được cả khi người dùng đang dùng máy |
 | `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |
 | `start.ps1` | Chụp bảng Start: ghim, cuộn, tìm, menu chuột phải, menu nguồn. Chỉ chạy khi máy rảnh: mất tiêu điểm là bảng đóng |
 | `find.ps1` | Chụp bảng Start khi tìm tệp, thư mục, chương trình ngoài Start Menu, và RAM. `-Scale 1.5` như laptop, `-Exe` để so với bản khác. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
@@ -235,6 +237,7 @@ Số đo gần nhất (22/12/2026, Intel UHD, 165 Hz): RAM riêng 54–84 MB (b�
 nội dung chuyển động ngay sau thanh (kính phải vẽ lại);
 chuyển tháng khoảng 165 khung/giây.
 Trên PC (RTX 3060, 59 Hz, 24/12/2026, sau `settle`): đứng yên hay cuộn trang đều dưới 1 % một nhân, RAM riêng 66–67 MB, bảng Start hiện sau 30–80 ms.
+Trung tâm điều khiển mở (PC, 30/12/2026): 78 MB, trang âm thanh cũng vậy; lúc nghỉ 65 MB, đều gồm cả tiến trình canh giữ.
 Hai thanh thử trên một màn hình (`two.ps1`, `--still`, 24/12/2026): 86 MB so với 79 MB của một thanh; mở Start 92 MB, sau vài menu 98 MB. Màn hình thứ hai thật còn thêm ảnh nền của nó: đo lại khi có.
 Tìm tệp (`find.ps1`, PC, 28/12/2026, thanh / mở Start / sau 4 lần tìm, chưa kể 2 MB của tiến trình canh giữ): 74 / 80 / 87 MB, bản 1.3.11 là 81 / 88 / 91 MB. Giả lập 150 % trên PC: 83 / 95 / 103 MB, bản 1.3.11
 là 133 / 141 / 145 MB. Laptop thật (Intel, 150 %) chưa đo. Riêng phần tìm tệp giữ chưa tới 8 MB; phần còn lại chủ yếu là đồ họa.

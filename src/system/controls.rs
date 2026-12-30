@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::*;
 
 use super::brightness::{Screen, Screens, known};
+use super::sound::{self, Device, Playing, Sound};
 use super::switches;
 
 /// Posted to the bar when `State` changed.
@@ -34,6 +35,9 @@ pub struct State {
     pub airplane: Option<bool>,
     pub hotspot: Option<bool>,
     pub night: Option<bool>,
+    /// Filled in after `Command::Sound`.
+    pub devices: Vec<Device>,
+    pub playing: Vec<Playing>,
     /// Name of the connection in use, empty when offline.
     pub network: String,
 }
@@ -44,6 +48,12 @@ pub enum Command {
     Mute(bool),
     /// Of the screen with this key.
     Brightness(u64, f32),
+    /// Look after `devices` and `playing` too.
+    Sound(bool),
+    /// These have the key of a device or program.
+    Choose(u64),
+    Louder(u64, f32),
+    Hush(u64, bool),
     Wifi(bool),
     Bluetooth(bool),
     Airplane(bool),
@@ -60,7 +70,8 @@ impl Command {
     /// Does `self`, given later, make `o` pointless?
     fn replaces(&self, o: &Command) -> bool {
         match (self, o) {
-            (Command::Brightness(a, _), Command::Brightness(b, _)) => a == b,
+            (Command::Brightness(a, _), Command::Brightness(b, _)) | (Command::Louder(a, _), Command::Louder(b, _)) => a == b,
+            (Command::Hush(..), _) => false,
             _ => std::mem::discriminant(self) == std::mem::discriminant(o),
         }
     }
@@ -90,7 +101,8 @@ fn run(receive: Receiver<Command>, shared: Arc<Mutex<State>>, notify: isize) {
             let _ = unsafe { PostMessageW(Some(HWND(notify as _)), WM_CONTROLS, WPARAM(0), LPARAM(0)) };
         }
     };
-    let audio = endpoint().ok();
+    let mut audio = endpoint().ok();
+    let (mut device, mut sound, mut listen) = (sound::current_id(), Sound::default(), false);
     // The quick ones first: the panel fills in at once.
     let mut s = State { volume: audio.as_ref().and_then(volume), screens: known(), ..Default::default() };
     publish(s.clone());
@@ -98,7 +110,15 @@ fn run(receive: Receiver<Command>, shared: Arc<Mutex<State>>, notify: isize) {
     let mut screens = Screens::open();
     loop {
         s.screens = screens.all();
+        let now = sound::current_id();
+        if now != device {
+            (audio, device) = (endpoint().ok(), now);
+        }
         s.volume = audio.as_ref().and_then(volume);
+        if listen {
+            (s.devices, s.playing) = (sound::devices(), sound.playing());
+            publish(s.clone()); // the rest takes longer
+        }
         s.wifi = state_of(&radios, RadioKind::WiFi);
         s.bluetooth = state_of(&radios, RadioKind::Bluetooth);
         s.airplane = switches::airplane();
@@ -111,11 +131,18 @@ fn run(receive: Receiver<Command>, shared: Arc<Mutex<State>>, notify: isize) {
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
         };
+        let mut hear = |c: Command| {
+            if let Command::Sound(on) = c {
+                listen = on;
+            }
+        };
+        hear(c);
         // While a slider moves only its latest position matters.
         for next in receive.try_iter() {
             if !next.replaces(&c) {
                 apply(c, &audio, &radios, &mut screens);
             }
+            hear(next);
             c = next;
         }
         apply(c, &audio, &radios, &mut screens);
@@ -131,6 +158,9 @@ fn apply(c: Command, audio: &Option<IAudioEndpointVolume>, radios: &[Radio], scr
             }
             (Command::Mute(m), Some(a)) => drop(a.SetMute(m, std::ptr::null())),
             (Command::Brightness(key, b), _) => screens.set(key, b),
+            (Command::Choose(key), _) => sound::choose(key),
+            (Command::Louder(key, v), _) => sound::set(key, v),
+            (Command::Hush(key, on), _) => sound::mute(key, on),
             (Command::Wifi(on), _) => set_radio(radios, RadioKind::WiFi, on),
             (Command::Bluetooth(on), _) => set_radio(radios, RadioKind::Bluetooth, on),
             (Command::Airplane(on), _) => drop(switches::set_airplane(on)),
