@@ -9,7 +9,7 @@ use super::{Outcome, View};
 use crate::bar::action::Action;
 use crate::render::ui::{Align, BLUE, Font, GREEN, ORANGE, Ui, rect};
 use crate::system::brightness::{Screen, known};
-use crate::system::controls::{Command, Controls, State, power, saving};
+use crate::system::controls::{Command, Controls, Look, State, power, saving};
 use crate::system::sound::Form;
 
 const W: f32 = 348.0;
@@ -55,12 +55,19 @@ const SOUND_SETTINGS: u32 = 22;
 const DEVICE: u32 = 200;
 const LOUD: u32 = 300;
 const HUSH: u32 = 400;
+const DISPLAY_SETTINGS: u32 = 23;
+const SAVER_SETTINGS: u32 = 24;
+/// Ways to project, and power modes.
+const PROJECTION: u32 = 30;
+const MODE: u32 = 40;
 
 // The page with the sound devices.
 const HEAD: f32 = 52.0;
 const LABEL: f32 = 28.0;
 const LINE: f32 = 40.0;
 const TRACK: f32 = 50.0;
+/// One of a few on the other pages.
+const CHOICE: f32 = 44.0;
 
 /// The round buttons in order: id, glyph, name, colour while on.
 const ROUNDS: [(u32, &str, &str, [f32; 3]); 10] = [
@@ -76,21 +83,29 @@ const ROUNDS: [(u32, &str, &str, [f32; 3]); 10] = [
     (ACCESS, "\u{E776}", "Trợ năng", BLUE),
 ];
 
+#[derive(Clone, Copy)]
+enum Page {
+    /// The devices, scrolled by this much.
+    Sound(f32),
+    Project,
+    Power,
+}
+
 pub struct Control {
     controls: Controls,
     /// What is shown.
     now: State,
     /// Of the apps on the bar, by exe.
     icons: Vec<(String, ID2D1Bitmap)>,
-    /// Shows the sound devices instead, scrolled by this much.
-    sound_page: Option<f32>,
+    /// Shown instead of all the switches.
+    page: Option<Page>,
     /// A slider for each, while the panel is open.
     screens: Vec<Screen>,
 }
 
 impl Control {
     pub fn new(notify: HWND, icons: Vec<(String, ID2D1Bitmap)>) -> Control {
-        Control { controls: Controls::start(notify), now: State::default(), icons, sound_page: None, screens: known().into_iter().take(SCREENS).collect() }
+        Control { controls: Controls::start(notify), now: State::default(), icons, page: None, screens: known().into_iter().take(SCREENS).collect() }
     }
 
     fn sound(&self) -> f32 {
@@ -120,7 +135,10 @@ impl Control {
 
 fn change(s: &mut State, c: Command) {
     match c {
-        Command::Sound(_) => {}
+        Command::Look(_) => {}
+        // Shown once it is so: the screens take a moment, and may refuse.
+        Command::Project(_) => {}
+        Command::PowerMode(i) => s.power_mode = Some(i),
         Command::Choose(key) => s.devices.iter_mut().for_each(|d| d.chosen = d.key == key),
         Command::Louder(key, v) => s.playing.iter_mut().filter(|p| p.key == key).for_each(|p| (p.level, p.muted) = (v, false)),
         Command::Hush(key, on) => s.playing.iter_mut().filter(|p| p.key == key).for_each(|p| p.muted = on),
@@ -174,6 +192,41 @@ fn pill(ui: &mut Ui, x: f32, (id, more): (u32, u32), glyph: &str, name: &str, st
     let arrow = rect(x + PILL - 30.0, y + 16.0, 24.0, 26.0);
     ui.button(arrow, more, 12.0);
     ui.text("\u{E76C}", Font::SmallGlyph, Align::Center, arrow);
+}
+
+/// The top of a page: back, and what it is about.
+fn head(ui: &mut Ui, title: &str) {
+    ui.button(rect(PAD - 4.0, 12.0, 34.0, 34.0), BACK, 17.0);
+    ui.text("\u{E72B}", Font::Glyph, Align::Center, rect(PAD - 4.0, 12.0, 34.0, 34.0));
+    ui.text(title, Font::Title, Align::Left, rect(PAD + 40.0, 12.0, 240.0, 34.0));
+}
+
+/// One of several, with a mark if it is the one. Leaves room for a symbol at the left, and its colour set.
+fn choice(ui: &mut Ui, y: f32, id: u32, name: &str, chosen: bool, usable: bool) {
+    let r = rect(PAD, y + 1.0, INNER, LINE - 2.0);
+    if chosen {
+        ui.card(r, 14.0);
+        let mark = rect(W - PAD - 32.0, y + LINE / 2.0 - 10.0, 20.0, 20.0);
+        ui.color(BLUE, 1.0);
+        ui.fill(mark, 10.0);
+        ui.color([1.0; 3], 1.0);
+        ui.text("\u{E73E}", Font::SmallGlyph, Align::Center, mark);
+    }
+    if usable {
+        ui.button(r, id, 14.0);
+    }
+    ui.ink(if usable { 0.95 } else { 0.35 });
+    ui.text(name, if chosen { Font::Bold } else { Font::Body }, Align::Left, rect(PAD + 46.0, y, INNER - 86.0, LINE));
+}
+
+/// This screen and the other one, as `project::Projection` has them; the ones that show something are filled.
+fn screens(ui: &Ui, x: f32, mid: f32, how: usize, ink: f32) {
+    // The same picture on both: one behind the other. Otherwise next to each other.
+    let (first, second) = if how == 1 { (rect(x + 1.0, mid - 7.0, 17.0, 11.0), rect(x + 8.0, mid - 2.0, 17.0, 11.0)) } else { (rect(x, mid - 5.0, 12.0, 10.0), rect(x + 14.0, mid - 5.0, 12.0, 10.0)) };
+    for (r, on) in [(first, how != 3 && how != 1), (second, how != 0)] {
+        ui.ink(ink);
+        if on { ui.fill(r, 2.5) } else { ui.outline(r, 2.5, 1.2) }
+    }
 }
 
 /// Name, then a thin track with a glass knob between a small and a large symbol. `left` and `right` leave room at
@@ -234,10 +287,7 @@ impl Control {
     }
 
     fn paint_sound(&self, ui: &mut Ui, top: f32) {
-        ui.button(rect(PAD - 4.0, 12.0, 34.0, 34.0), BACK, 17.0);
-        ui.text("\u{E72B}", Font::Glyph, Align::Center, rect(PAD - 4.0, 12.0, 34.0, 34.0));
-        ui.text("Âm thanh", Font::Title, Align::Left, rect(PAD + 40.0, 12.0, 200.0, 34.0));
-
+        head(ui, "Âm thanh");
         let window = self.window();
         let first = ui.hits.len();
         ui.clip(window, |ui| {
@@ -249,24 +299,13 @@ impl Control {
             label(ui, y, "Phát ra ở");
             y += LABEL;
             for (i, d) in self.now.devices.iter().enumerate() {
-                let r = rect(PAD, y + 1.0, INNER, LINE - 2.0);
-                if d.chosen {
-                    ui.card(r, 14.0);
-                }
-                ui.button(r, DEVICE + i as u32, 14.0);
                 let glyph = match d.form {
                     Form::Speaker => "\u{E7F5}",
                     Form::Headphones => "\u{E7F6}",
                     Form::Screen => "\u{E7F4}",
                 };
+                choice(ui, y, DEVICE + i as u32, &d.name, d.chosen, true);
                 ui.text(glyph, Font::Glyph, Align::Center, rect(PAD + 8.0, y, 28.0, LINE));
-                ui.text(&d.name, if d.chosen { Font::Bold } else { Font::Body }, Align::Left, rect(PAD + 46.0, y, INNER - 86.0, LINE));
-                if d.chosen {
-                    ui.color(BLUE, 1.0);
-                    ui.fill(rect(W - PAD - 32.0, y + LINE / 2.0 - 10.0, 20.0, 20.0), 10.0);
-                    ui.color([1.0; 3], 1.0);
-                    ui.text("\u{E73E}", Font::SmallGlyph, Align::Center, rect(W - PAD - 32.0, y + LINE / 2.0 - 10.0, 20.0, 20.0));
-                }
                 y += LINE;
             }
             y += 10.0;
@@ -309,11 +348,51 @@ impl Control {
             ui.fill(rect(W - 7.0, HEAD + top / long * high, 3.0, high / long * high), 1.5);
         }
 
-        let y = window.bottom + 6.0;
+        self.foot_link(ui, SOUND_SETTINGS, "Cài đặt âm thanh của Windows");
+    }
+
+    /// Leads to what only Windows' settings have.
+    fn foot_link(&self, ui: &mut Ui, id: u32, name: &str) {
+        let y = self.foot();
         ui.ink(0.12);
-        ui.fill(rect(PAD, window.bottom, INNER, 1.0), 0.0);
-        ui.button(rect(PAD, y, INNER, 36.0), SOUND_SETTINGS, 18.0);
-        ui.text("Cài đặt âm thanh của Windows", Font::Body, Align::Center, rect(PAD, y, INNER, 36.0));
+        ui.fill(rect(PAD, y, INNER, 1.0), 0.0);
+        ui.button(rect(PAD, y + 6.0, INNER, 36.0), id, 18.0);
+        ui.text(name, Font::Body, Align::Center, rect(PAD, y + 6.0, INNER, 36.0));
+    }
+
+    fn paint_project(&self, ui: &mut Ui) {
+        head(ui, "Chiếu");
+        let p = self.now.projection;
+        for (i, name) in ["Chỉ màn hình máy này", "Nhân đôi", "Mở rộng", "Chỉ màn hình thứ hai"].into_iter().enumerate() {
+            let y = HEAD + 6.0 + i as f32 * CHOICE;
+            let usable = p.is_some_and(|p| p.usable[i]);
+            choice(ui, y, PROJECTION + i as u32, name, p.is_some_and(|p| p.now == Some(i)), usable);
+            screens(ui, PAD + 9.0, y + LINE / 2.0, i, if usable { 0.95 } else { 0.35 });
+        }
+        if p.is_some_and(|p| p.usable.iter().filter(|u| **u).count() < 2) {
+            ui.ink(0.6);
+            ui.label("Cắm thêm màn hình để dùng các chế độ khác", rect(PAD, HEAD + 14.0 + 4.0 * CHOICE, INNER, 32.0));
+        }
+        self.foot_link(ui, DISPLAY_SETTINGS, "Cài đặt màn hình của Windows");
+    }
+
+    fn paint_power(&self, ui: &mut Ui) {
+        head(ui, "Chế độ nguồn");
+        for (i, (glyph, name)) in [("\u{E8BE}", "Tiết kiệm điện nhất"), ("\u{EC49}", "Cân bằng"), ("\u{EC4A}", "Hiệu suất cao nhất")].into_iter().enumerate() {
+            let y = HEAD + 6.0 + i as f32 * CHOICE;
+            let now = self.now.power_mode;
+            choice(ui, y, MODE + i as u32, name, now == Some(i), now.is_some());
+            ui.text(glyph, Font::Glyph, Align::Center, rect(PAD + 8.0, y, 28.0, LINE));
+        }
+        let note = match power() {
+            _ if self.now.power_mode.is_none() => "Gói nguồn đang dùng không có các chế độ này. Chọn gói Cân bằng trong Windows để bật.",
+            Some((_, false)) => "Đang dùng pin",
+            Some((_, true)) => "Đang cắm sạc",
+            None => "",
+        };
+        ui.ink(0.6);
+        ui.label(note, rect(PAD, HEAD + 14.0 + 3.0 * CHOICE, INNER, 32.0));
+        self.foot_link(ui, SAVER_SETTINGS, if power().is_some() { "Tiết kiệm pin của Windows" } else { "Cài đặt nguồn của Windows" });
     }
 }
 
@@ -327,8 +406,11 @@ impl View for Control {
     }
 
     fn paint(&self, ui: &mut Ui) {
-        if let Some(top) = self.sound_page {
-            return self.paint_sound(ui, top);
+        match self.page {
+            Some(Page::Sound(top)) => return self.paint_sound(ui, top),
+            Some(Page::Project) => return self.paint_project(ui),
+            Some(Page::Power) => return self.paint_power(ui),
+            None => {}
         }
         let s = &self.now;
         let online = s.wifi == Some(true) && !s.network.is_empty();
@@ -416,10 +498,15 @@ impl View for Control {
                 Some(on) => return self.toggle(Command::Night(!on)),
                 None => Action::Open("ms-settings:nightlight".into()),
             },
-            // Windows has no way for programs to switch this one.
-            SAVER => Action::Open("ms-settings:batterysaver".into()),
+            // The saver itself Windows lets no program switch.
+            SAVER => return self.turn(Page::Power, Look::Power),
+            SAVER_SETTINGS => Action::Open(if power().is_some() { "ms-settings:batterysaver" } else { "ms-settings:powersleep" }.into()),
+            DISPLAY_SETTINGS => Action::Open("ms-settings:display".into()),
+            PROJECTION..MODE => return self.toggle(Command::Project((id - PROJECTION) as usize)),
+            MODE..50 => return self.toggle(Command::PowerMode((id - MODE) as usize)),
             VPN => Action::Open("ms-settings:network-vpn".into()),
-            PROJECT => Action::Press(&[VK_LWIN, VK_P]),
+            PROJECT => return self.turn(Page::Project, Look::Project),
+            // Windows lets no other program connect to a wireless screen.
             CAST => Action::Press(&[VK_LWIN, VK_K]),
             SHARE => Action::Open("ms-settings:crossdevice".into()),
             CAPTIONS => Action::Press(&[VK_LWIN, VK_LCONTROL, VK_L]),
@@ -427,12 +514,11 @@ impl View for Control {
             NETWORKS => Action::Open(if s.wifi.is_some() { "ms-settings:network-wifi" } else { "ms-settings:network-status" }.into()),
             DEVICES => Action::Open("ms-settings:bluetooth".into()),
             OUTPUT => {
-                self.sound_page = Some(0.0);
-                return self.toggle(Command::Sound(true));
+                return self.turn(Page::Sound(0.0), Look::Sound);
             }
             BACK => {
-                self.sound_page = None;
-                return self.toggle(Command::Sound(false));
+                self.page = None;
+                return self.toggle(Command::Look(Look::Nothing));
             }
             SOUND_SETTINGS => Action::Open("ms-settings:sound".into()),
             BATTERY => Action::Open("ms-settings:powersleep".into()),
@@ -469,14 +555,17 @@ impl View for Control {
     fn refresh(&mut self) {
         self.now = self.controls.state.lock().unwrap().clone();
         let most = self.most();
-        self.sound_page = self.sound_page.map(|t| t.min(most));
+        if let Some(Page::Sound(top)) = &mut self.page {
+            *top = top.min(most);
+        }
     }
 
     fn wheel(&mut self, up: bool) {
         let most = self.most();
-        if let Some(top) = &mut self.sound_page {
-            *top = (*top + if up { -LINE } else { LINE }).clamp(0.0, most);
-            return;
+        match &mut self.page {
+            Some(Page::Sound(top)) => return *top = (*top + if up { -LINE } else { LINE }).clamp(0.0, most),
+            Some(_) => return,
+            None => {}
         }
         self.slide(VOLUME, (self.position(VOLUME) + if up { 0.02 } else { -0.02 }).clamp(0.0, 1.0));
     }
@@ -487,6 +576,11 @@ impl Control {
     fn most(&self) -> f32 {
         let r = self.window();
         (self.long() - (r.bottom - r.top)).max(0.0)
+    }
+
+    fn turn(&mut self, to: Page, look: Look) -> Outcome {
+        self.page = Some(to);
+        self.toggle(Command::Look(look))
     }
 
     fn toggle(&mut self, c: Command) -> Outcome {
@@ -514,7 +608,7 @@ mod tests {
             picture(&format!("target/test/{name}.png"), (w, h), 2.0, light, |ui| c.paint(ui));
         };
         shot(&c, "control-main", false);
-        c.sound_page = Some(0.0);
+        c.page = Some(Page::Sound(0.0));
         let device = |key, name: &str, form| Device { key, name: name.into(), form, chosen: key == 2 };
         c.now.devices = vec![device(1, "Speakers (Realtek(R) Audio)", Form::Speaker), device(2, "Speakers (UGREEN HiTune Max5c)", Form::Headphones), device(3, "Realtek Digital Output (Realtek(R) Audio)", Form::Screen)];
         let app = |name: &str, level, muted| Playing { key: 0, name: name.into(), exe: name.into(), level, muted };
@@ -524,6 +618,16 @@ mod tests {
         c.wheel(false);
         c.wheel(false);
         shot(&c, "control-sound-end", true);
+        c.page = Some(Page::Project);
+        c.now.projection = Some(crate::system::project::look());
+        shot(&c, "control-project", false);
+        c.now.projection = Some(crate::system::project::Projection { now: Some(2), usable: [true; 4] });
+        shot(&c, "control-project-two", true);
+        c.page = Some(Page::Power);
+        c.now.power_mode = Some(1);
+        shot(&c, "control-power", false);
+        c.now.power_mode = crate::system::switches::power_mode();
+        shot(&c, "control-power-here", false);
         picture("target/test/speaker.png", (180.0, 36.0), 4.0, false, |ui| {
             for (i, now) in [None, Some((0.3, true)), Some((0.0, false)), Some((0.3, false)), Some((0.9, false))].into_iter().enumerate() {
                 ui.speaker(rect(8.0 + 36.0 * i as f32, 7.0, 21.0, 21.0), now);

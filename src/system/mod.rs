@@ -10,6 +10,7 @@ pub mod hang;
 pub mod icons;
 pub mod index;
 pub mod print;
+pub mod project;
 pub mod screenshot;
 pub mod sound;
 pub mod speaker;

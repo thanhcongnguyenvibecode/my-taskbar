@@ -1,4 +1,4 @@
-//! Airplane mode, mobile hotspot, night light and the sound device. Windows documents only the hotspot; the others are done the way
+//! Airplane mode, mobile hotspot, night light, the sound device and the power mode. Windows documents only the hotspot; the others are done the way
 //! its own quick settings do them. Reading fails cleanly (`None`) where a Windows version does it differently.
 
 use std::ffi::c_void;
@@ -7,6 +7,8 @@ use windows::Networking::Connectivity::NetworkInformation;
 use windows::Networking::NetworkOperators::{NetworkOperatorTetheringManager, TetheringOperationalState};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Power::PowerGetActiveScheme;
 use windows::Win32::System::Registry::*;
 use windows::core::*;
 
@@ -66,6 +68,40 @@ pub fn set_output(id: &str) -> Result<()> {
         let choose: extern "system" fn(*mut c_void, PCWSTR, i32) -> HRESULT = std::mem::transmute(h.method(13));
         // For ordinary sound, for music and films, for calls.
         (0..3).try_for_each(|role| choose(h.1, PCWSTR(id.as_ptr()), role).ok())
+    }
+}
+
+/// The power modes of Windows' settings, in this order: most efficient, balanced, fastest.
+const MODES: [GUID; 3] = [GUID::from_u128(0x961CC777_2547_4F9D_8174_7D86181B8A7A), GUID::zeroed(), GUID::from_u128(0xDED574B5_45A0_4F42_8737_46345C09C238)];
+/// Something between the last two, on some PCs.
+const BETTER: GUID = GUID::from_u128(0x3AF9B8D9_7C97_431D_AD78_34A8BFEA439F);
+/// Only this power plan has modes.
+const BALANCED: GUID = GUID::from_u128(0x381B4222_F694_41F0_9685_FF5BB260DF2E);
+
+fn powrprof(name: PCSTR) -> Option<unsafe extern "system" fn() -> isize> {
+    unsafe { GetProcAddress(GetModuleHandleW(w!("powrprof.dll")).or_else(|_| LoadLibraryW(w!("powrprof.dll"))).ok()?, name) }
+}
+
+/// Place in `MODES`. `None`: another plan is in use, for which Windows has no modes.
+pub fn power_mode() -> Option<usize> {
+    unsafe {
+        let mut plan = std::ptr::null_mut();
+        PowerGetActiveScheme(None, &mut plan).ok().ok()?;
+        let balanced = !plan.is_null() && *plan == BALANCED;
+        let _ = LocalFree(Some(HLOCAL(plan as _)));
+        let get: extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(powrprof(s!("PowerGetEffectiveOverlayScheme"))?);
+        let mut now = GUID::zeroed();
+        if !balanced || get(&mut now) != 0 {
+            return None;
+        }
+        MODES.iter().position(|m| *m == now).or((now == BETTER).then_some(2))
+    }
+}
+
+pub fn set_power_mode(i: usize) {
+    if let (Some(mode), Some(f)) = (MODES.get(i), powrprof(s!("PowerSetActiveOverlayScheme"))) {
+        let set: extern "system" fn(GUID) -> u32 = unsafe { std::mem::transmute(f) };
+        set(*mode);
     }
 }
 

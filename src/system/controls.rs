@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::*;
 
 use super::brightness::{Screen, Screens, known};
+use super::project::{self, Projection};
 use super::sound::{self, Device, Playing, Sound};
 use super::switches;
 
@@ -35,11 +36,24 @@ pub struct State {
     pub airplane: Option<bool>,
     pub hotspot: Option<bool>,
     pub night: Option<bool>,
-    /// Filled in after `Command::Sound`.
+    /// Filled in after `Look::Sound`.
     pub devices: Vec<Device>,
     pub playing: Vec<Playing>,
+    /// After `Look::Project` and `Look::Power`.
+    pub projection: Option<Projection>,
+    pub power_mode: Option<usize>,
     /// Name of the connection in use, empty when offline.
     pub network: String,
+}
+
+/// What to look after besides the rest.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Look {
+    Nothing,
+    /// `devices` and `playing`.
+    Sound,
+    Project,
+    Power,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -48,8 +62,11 @@ pub enum Command {
     Mute(bool),
     /// Of the screen with this key.
     Brightness(u64, f32),
-    /// Look after `devices` and `playing` too.
-    Sound(bool),
+    /// Another page is open.
+    Look(Look),
+    /// Which screens show something, and the power mode: places in their lists.
+    Project(usize),
+    PowerMode(usize),
     /// These have the key of a device or program.
     Choose(u64),
     Louder(u64, f32),
@@ -102,7 +119,7 @@ fn run(receive: Receiver<Command>, shared: Arc<Mutex<State>>, notify: isize) {
         }
     };
     let mut audio = endpoint().ok();
-    let (mut device, mut sound, mut listen) = (sound::current_id(), Sound::default(), false);
+    let (mut device, mut sound, mut listen) = (sound::current_id(), Sound::default(), Look::Nothing);
     // The quick ones first: the panel fills in at once.
     let mut s = State { volume: audio.as_ref().and_then(volume), screens: known(), ..Default::default() };
     publish(s.clone());
@@ -115,8 +132,13 @@ fn run(receive: Receiver<Command>, shared: Arc<Mutex<State>>, notify: isize) {
             (audio, device) = (endpoint().ok(), now);
         }
         s.volume = audio.as_ref().and_then(volume);
-        if listen {
-            (s.devices, s.playing) = (sound::devices(), sound.playing());
+        match listen {
+            Look::Nothing => {}
+            Look::Sound => (s.devices, s.playing) = (sound::devices(), sound.playing()),
+            Look::Project => s.projection = Some(project::look()),
+            Look::Power => s.power_mode = switches::power_mode(),
+        }
+        if listen != Look::Nothing {
             publish(s.clone()); // the rest takes longer
         }
         s.wifi = state_of(&radios, RadioKind::WiFi);
@@ -132,8 +154,8 @@ fn run(receive: Receiver<Command>, shared: Arc<Mutex<State>>, notify: isize) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let mut hear = |c: Command| {
-            if let Command::Sound(on) = c {
-                listen = on;
+            if let Command::Look(at) = c {
+                listen = at;
             }
         };
         hear(c);
@@ -158,6 +180,8 @@ fn apply(c: Command, audio: &Option<IAudioEndpointVolume>, radios: &[Radio], scr
             }
             (Command::Mute(m), Some(a)) => drop(a.SetMute(m, std::ptr::null())),
             (Command::Brightness(key, b), _) => screens.set(key, b),
+            (Command::Project(i), _) => project::choose(i),
+            (Command::PowerMode(i), _) => switches::set_power_mode(i),
             (Command::Choose(key), _) => sound::choose(key),
             (Command::Louder(key, v), _) => sound::set(key, v),
             (Command::Hush(key, on), _) => sound::mute(key, on),

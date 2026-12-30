@@ -24,7 +24,7 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 - **Đồng hồ** mở lịch có ngày âm dưới mỗi ngày; mùng 1 và rằm tô cam, `N` là tháng nhuận (cuộn để đổi tháng, có nút mở Thông báo của Windows).
   Bấm một ngày để xem còn bao lâu và can chi của ngày, tháng, năm; nút bên cạnh mở ngày đó trên xemlicham.com.
 - **Loa** (laptop: loa và pin) bấm để mở trung tâm điều khiển; giữ và kéo ngang hoặc lăn chuột để chỉnh âm lượng, bấm chuột giữa để tắt / bật tiếng.
-  Trong trung tâm điều khiển, bật / tắt ngay tại chỗ: Wi-Fi, Bluetooth, máy bay, phát Wi-Fi, ánh sáng ban đêm, âm lượng, thiết bị phát và âm lượng từng ứng dụng (nút ở cuối thanh âm thanh), độ sáng của từng màn hình đang sáng (màn hình rời phải hỗ trợ DDC/CI). Mở bảng hoặc trang của Windows: tiết kiệm pin, VPN, chiếu, truyền, chia sẻ, phụ đề, trợ năng.
+  Trong trung tâm điều khiển, bật / tắt ngay tại chỗ: Wi-Fi, Bluetooth, máy bay, phát Wi-Fi, ánh sáng ban đêm, âm lượng, thiết bị phát và âm lượng từng ứng dụng (nút ở cuối thanh âm thanh), độ sáng của từng màn hình đang sáng (màn hình rời phải hỗ trợ DDC/CI), chiếu ra màn hình thứ hai, chế độ nguồn (nút Tiết kiệm). Mở bảng hoặc trang của Windows: tiết kiệm pin, VPN, truyền, chia sẻ, phụ đề, trợ năng.
 - **Đang xem toàn màn hình** (YouTube, phim): giữ con trỏ ở sát mép dưới, khoảng giữa màn hình, thì thanh trượt lên; rời ra thì ẩn. Không hiện khi chơi game.
 - **Dưới cửa sổ lớn**, dải trống ở đáy màn hình mang màu nền của cửa sổ ở mép dưới (một màu phẳng, không phản chiếu), không lộ hình nền.
 - **Chuột phải vào chỗ trống:** về màn hình chính (chọn lần nữa để các cửa sổ trở lại), Cài đặt Windows, Task Manager, ẩn / hiện taskbar Windows, tự chạy cùng Windows, cập nhật.

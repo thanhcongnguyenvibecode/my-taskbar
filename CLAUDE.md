@@ -28,6 +28,7 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
+- Trang Chiếu và Chế độ nguồn trong trung tâm điều khiển (1.5.1): mới đọc trạng thái trên PC một màn hình, gói nguồn High performance; chưa đổi chế độ chiếu hay chế độ nguồn thật. **Đừng tự bấm Chiếu khi thử: màn hình có thể tắt.**
 - Thanh hiện ở mép dưới lúc toàn màn hình (1.5.0): đã thử với cửa sổ giả video (`edge.ps1`), người dùng đã thử YouTube thật, được. Game thật và màn hình phụ thì chưa.
 - Kéo tệp từ bảng Start (1.5.0): đã kéo thật vào cửa sổ thử, cả đi qua icon (`give.ps1`). Photoshop, Illustrator, CapCut thật thì chưa; hình đi theo con trỏ cũng chưa xem.
 - Bảng Start hai cột khi tìm (1.5.0): đã chạy thật với bản thử (tìm, icon lớn, lệnh của ứng dụng); chưa bấm thật các lệnh bên phải.
@@ -50,7 +51,7 @@ Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa mà
 
 **Giới hạn đã biết**
 - Màn hình phụ dựng đứng: kính không có hình nền phía sau. Thông báo, khay và trung tâm điều khiển chỉ có trên màn hình chính.
-- Tiết kiệm pin, VPN, chiếu, truyền... chỉ mở trang hoặc bảng của Windows.
+- Tiết kiệm pin, VPN, truyền... chỉ mở trang hoặc bảng của Windows. Truyền (Win+K): Windows không có API công khai để app thường kết nối màn hình không dây.
 - Thông báo: ảnh đại diện thay bằng icon ứng dụng; chưa gõ trả lời được. App tự vẽ thông báo phải thêm vào `SELF_DRAWN`.
 - Máy bay và ánh sáng đêm dùng cơ chế Windows không công bố (`system/switches.rs`), có thể hỏng ở bản Windows sau.
 
@@ -199,6 +200,7 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Độ sáng (`system/brightness.rs`): chỉ những màn hình đang sáng theo `QueryDisplayConfig`. Driver `\\.\LCD` có thể vẫn trả lời khi màn laptop đang tắt, nên không được hỏi nó trước.
   Màn hình rời trả lời qua cáp mất khoảng 60 ms, có cái lâu hơn: chỉ hỏi ở luồng riêng. Chiều cao bảng lấy từ lần đọc trước (`known`), đọc lại khi màn hình đổi.
 - Loa và trung tâm điều khiển là **một nút**, theo ý người dùng (30/12/2026): bấm thì mở, kéo ngang quá 6 dip hoặc lăn thì chỉnh âm lượng. Icon loa vẽ bằng `Ui::speaker`, không lấy từ font.
+- Chiếu (`system/project.rs`): `SetDisplayConfig` với `SDC_VALIDATE` cho biết chế độ nào dùng được mà không đổi gì; chế độ không dùng được thì mờ và không bấm được. Chế độ nguồn (`switches::power_mode`) chỉ có khi gói nguồn là Balanced.
 - Chọn thiết bị phát (`switches::set_output`) dùng `IPolicyConfig`, giao diện Windows không công bố. Âm thanh vòm không có API: để ở trang của Windows.
 - Lệnh ẩn / hiện taskbar gốc phải là `ShowWindowAsync`: `ShowWindow` chờ Explorer, Explorer treo thì thanh treo theo.
 
