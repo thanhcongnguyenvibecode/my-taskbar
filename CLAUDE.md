@@ -28,6 +28,7 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
+- Thanh hiện ở mép dưới lúc toàn màn hình (30/12/2026, chưa phát hành): đã thử với cửa sổ giả video (`edge.ps1`), người dùng đã thử YouTube thật, được. Game thật và màn hình phụ thì chưa.
 - Kéo tệp từ bảng Start (30/12/2026, chưa phát hành): đã kéo thật vào cửa sổ thử, cả đi qua icon (`give.ps1`). Photoshop, Illustrator, CapCut thật thì chưa; hình đi theo con trỏ cũng chưa xem.
 - Bảng Start hai cột khi tìm (30/12/2026, chưa phát hành): đã chạy thật với bản thử (tìm, icon lớn, lệnh của ứng dụng); chưa bấm thật các lệnh bên phải.
 - Kéo xếp icon, Win+1 đến 9, chấm đỏ (30/12/2026, chưa phát hành): đã thử phần kéo trong bộ nhớ (`moving_an_app`) và xác nhận thanh giữ được hai hotkey; chưa kéo bằng chuột thật, chưa bấm phím thật, chưa có thông báo thật.
@@ -190,6 +191,9 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Win+số: hook nuốt phím, xếp số vào `NUMBERS` rồi gửi phím ảo 0x97 đã đăng ký hotkey, cùng lý do như phím Win (quyền lấy tiêu điểm). Win+Ctrl / Alt+số vẫn của Windows. Cửa sổ quyền quản trị ở trước thì Windows nhận, theo thứ tự của taskbar gốc.
 - Bấm giữ trên thanh dùng `SetCapture`, nên lúc thả phải tự xem con trỏ còn ở trên thanh không (`let_go`) mới coi là bấm. Esc khi đang kéo đi qua hook (`watch_escape`), vì thanh không bao giờ có tiêu điểm.
 - Chấm đỏ chỉ biết những thông báo thanh nhìn thấy: Không làm phiền và lúc toàn màn hình thì không có. Thông báo Windows chỉ cho tên ứng dụng; `owner` trong `toasts.rs` tìm ra exe qua Start.
+- Lúc có gì toàn màn hình (`Bar::full`), thanh chỉ hiện khi được gọi (`called`): chuột ở đúng hàng điểm ảnh cuối 0,18 giây, vì nút của trình phát nằm ngay phía trên. Xem chuột bằng hẹn giờ 90 ms chỉ chạy lúc đó, không đặt cửa sổ nào lên trên video.
+  Dải lấp không bao giờ hiện cùng (`cover` xét `full`), theo ý người dùng. Game nhận ra bằng con trỏ bị ẩn hoặc bị khóa (`system::playing`). Bảng của thanh có tiêu điểm thì `refresh` phải nhìn cửa sổ trước nhất của màn hình, nếu không nó tưởng video đã hết.
+- Bài thử gửi tin nhắn giả vào thanh thì bảng mở ra không có tiêu điểm và không tự đóng khi bấm ra ngoài: muốn thử việc đóng thì phải bấm chuột thật.
 - Trong lúc kéo, Windows có thể không cho đổi tiêu điểm; `raise` khi đó đưa cửa sổ lên trên bằng topmost rồi bỏ topmost.
 
 - Độ sáng (`system/brightness.rs`): chỉ những màn hình đang sáng theo `QueryDisplayConfig`. Driver `\\.\LCD` có thể vẫn trả lời khi màn laptop đang tắt, nên không được hỏi nó trước.
@@ -241,6 +245,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `desktop.ps1` | Nút "Về màn hình chính". Thu nhỏ mọi cửa sổ trong chốc lát |
 | `notify.ps1` | Thông báo Windows, thông báo app tự vẽ, trả lại bản gốc khi thanh bị giết |
 | `drag.ps1` | Kéo thả thật. **Chiếm chuột** khoảng 15 giây: chỉ chạy khi người dùng không dùng máy (`idle.ps1` cho biết số ms từ lần chạm chuột / phím cuối) |
+| `edge.ps1` | Thanh hiện ở mép dưới trên một cửa sổ giả video, 17 mục ok / FAIL. **Chiếm chuột, che màn hình** khoảng 20 giây; tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `give.ps1` | Kéo ảnh từ bảng Start vào một cửa sổ thử, thẳng và qua icon. **Chiếm chuột** khoảng 10 giây; tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `memory.ps1` | RAM khi mở / đóng bảng 60 lần, rồi bảng Start 20 lần (thanh phải đang chạy) |
 | `lifecycle.ps1` | Cài, từ chối bản cập nhật bị sửa, cập nhật, đo, gỡ, trả lại khóa Run. Cần `build-dev.ps1 -Ota`, `release.ps1`, Python và chạy trong Terminal thật |

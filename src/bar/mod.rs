@@ -42,7 +42,7 @@ use crate::panel::toasts::Toasts;
 use crate::panel::tray::Tray;
 use crate::panel::{Panel, Place, View};
 use crate::render::capture::{WM_BACKDROP, union};
-use crate::render::gpu::{Glass, Gpu, Surface};
+use crate::render::gpu::{GLIDE, Glass, Gpu, Surface};
 use crate::render::ui::{Fonts, Ui, light_theme};
 use crate::system::apps::{self, App, Icon, Ident, WM_ICONS};
 use crate::system::brightness;
@@ -55,7 +55,7 @@ use crate::system::start::{self as entries, WM_ENTRIES};
 use crate::system::toasts::{self, WM_TOASTS};
 use crate::system::tray::{self, WM_TRAY};
 use crate::system::verbs::{self, Options, WM_VERBS};
-use crate::system::{autostart, open, open_with, press, taskbar, warn, winkey};
+use crate::system::{autostart, open, open_with, playing, press, taskbar, warn, winkey};
 use crate::update::WM_UPDATE;
 use crate::window::{self, Event};
 use action::Action;
@@ -79,6 +79,12 @@ const TIMER_PEEK: usize = 9;
 const TIMER_UNPEEK: usize = 10;
 /// A file is being dragged out of the panel.
 const TIMER_GIVE: usize = 11;
+/// While something fills the screen: is the mouse at the edge? And after it: the bar has slid out of sight.
+const TIMER_EDGE: usize = 12;
+const TIMER_GONE: usize = 13;
+/// The mouse has to stay at the edge for this long to call the bar, and away from it for that long to send it off.
+const CALL: Duration = Duration::from_millis(180);
+const LEAVE: Duration = Duration::from_millis(400);
 /// Above the strip the bar's glass sees its colour already this far up, dip: what scrolls there must not flicker in the
 /// bar's upper rim. Tooltips are higher.
 const CALM: f32 = 20.0;
@@ -223,6 +229,11 @@ pub struct Bar {
     last: Instant,
     tip: Option<(Kind, String)>,
     visible: bool,
+    /// Something fills the screen, such as a film: the bar is only there while `called`, and nothing else of ours is.
+    full: bool,
+    called: bool,
+    /// Since when the mouse is where that is about to change.
+    edge: Option<Instant>,
     dirty: bool,
 }
 
@@ -323,6 +334,9 @@ impl Bar {
                 last: Instant::now(),
                 tip: None,
                 visible: true,
+                full: false,
+                called: false,
+                edge: None,
                 dirty: true,
             })
         }
@@ -554,7 +568,7 @@ impl Bar {
         let _ = unsafe { GetMonitorInfoW(self.mon, &mut info) };
         let (m, edge) = (info.rcMonitor, info.rcWork.bottom);
         // Only the edge this bar stands in for the Windows taskbar on.
-        self.flights.ground = (self.visible && taskbar::hidden() && edge < m.bottom).then_some(RECT { top: edge, ..m });
+        self.flights.ground = (!self.full && taskbar::hidden() && edge < m.bottom).then_some(RECT { top: edge, ..m });
         let behind = self.flights.ground.and_then(|_| apps::cover_bottom(&m, edge));
         let on = behind.is_some();
         if self.strip.place(on.then_some(RECT { top: edge, ..m }), behind.unwrap_or_default()) {
@@ -591,8 +605,21 @@ impl Bar {
             self.put_down(false);
         }
         // With the focus on another screen, what is in front on this one counts.
-        let here = fg.is_invalid() || unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) } == self.mon;
-        let visible = !if here { Some(fg) } else { apps::front_on(self.mon) }.is_some_and(|h| self.fullscreen(h));
+        // So it does with a panel of ours.
+        let here = other && (fg.is_invalid() || unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) } == self.mon);
+        let full = if here { Some(fg) } else { apps::front_on(self.mon) }.is_some_and(|h| self.fullscreen(h));
+        if full != self.full {
+            (self.full, self.called, self.edge) = (full, false, None);
+            if full {
+                unsafe { SetTimer(Some(self.input), TIMER_EDGE, 90, None) };
+            } else {
+                let _ = unsafe { KillTimer(Some(self.input), TIMER_EDGE) };
+            }
+            if self.main {
+                toasts::enable(!full);
+            }
+        }
+        let visible = !full || self.called;
         if visible != self.visible {
             self.visible = visible;
             self.put_down(false);
@@ -603,9 +630,6 @@ impl Bar {
                 self.flights.clear().into_iter().for_each(raise);
             }
             self.show(visible);
-            if self.main {
-                toasts::enable(visible);
-            }
         }
         if self.apps.len() != count {
             self.layout();
@@ -616,6 +640,10 @@ impl Bar {
     }
 
     fn show(&self, on: bool) {
+        if let (Some(g), Some(s)) = (&self.gpu, &self.surface) {
+            let _ = unsafe { KillTimer(Some(self.input), TIMER_GONE) };
+            let _ = g.stand(s);
+        }
         let cmd = if on { SW_SHOWNOACTIVATE } else { SW_HIDE };
         unsafe {
             let _ = ShowWindow(self.view, cmd);
@@ -627,6 +655,72 @@ impl Bar {
         if let Some(g) = &self.gpu {
             g.pause(!on);
         }
+    }
+
+    /// Something fills the screen: see whether the mouse calls the bar, or is done with it.
+    fn watch_edge(&mut self) {
+        let p = cursor();
+        if self.called {
+            let mut r = RECT::default();
+            let _ = unsafe { GetWindowRect(self.input, &mut r) };
+            let near = (24.0 * self.s) as i32;
+            let r = RECT { left: r.left - near, top: r.top - near, right: r.right + near, bottom: r.bottom };
+            let open = [&self.panel, &self.popup, &self.preview].iter().any(|p| p.owner().is_some());
+            if open || self.pressed() || self.drag.is_some() || unsafe { PtInRect(&r, p) }.as_bool() {
+                self.edge = None;
+            } else if self.edge.get_or_insert_with(Instant::now).elapsed() >= LEAVE {
+                self.send_off();
+            }
+            return;
+        }
+        let near = (80.0 * self.s) as i32;
+        let (l, r) = (self.win.left + self.left as i32, self.win.left + (self.left + self.width) as i32);
+        let held = [VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
+        if calls((p.x, p.y), self.monitor.bottom, (l - near, r + near)) && !held && !playing() {
+            if self.edge.is_none() {
+                // The glass has seen nothing for a while: by the time the bar comes it has.
+                if let Some(g) = &self.gpu {
+                    g.pause(false);
+                    g.look_again();
+                }
+            }
+            if self.edge.get_or_insert_with(Instant::now).elapsed() >= CALL {
+                self.call_out();
+            }
+        } else if self.edge.take().is_some()
+            && let Some(g) = &self.gpu
+        {
+            g.pause(true);
+        }
+    }
+
+    /// Slide up over what fills the screen. Only the bar: the strip along the edge stays away.
+    fn call_out(&mut self) {
+        (self.called, self.visible, self.edge) = (true, true, None);
+        self.place_input();
+        self.draw(false);
+        self.show(true);
+        if let (Some(g), Some(s)) = (&self.gpu, &self.surface) {
+            let _ = g.appear(s, (BAR + MARGIN) * self.s);
+        }
+        self.keep_on_top();
+        self.dirty = true;
+    }
+
+    /// Slide back down.
+    fn send_off(&mut self) {
+        (self.called, self.visible, self.edge) = (false, false, None);
+        self.set_hover(false);
+        // What is below gets the mouse at once.
+        let _ = unsafe { ShowWindow(self.input, SW_HIDE) };
+        if self.main {
+            winkey::enable(false);
+        }
+        if let (Some(g), Some(s)) = (&self.gpu, &self.surface) {
+            g.pause(true);
+            let _ = g.leave(s, (BAR + MARGIN) * self.s);
+        }
+        unsafe { SetTimer(Some(self.input), TIMER_GONE, GLIDE.as_millis() as u32 + 20, None) };
     }
 
     fn fullscreen(&self, h: HWND) -> bool {
@@ -1557,6 +1651,13 @@ impl Bar {
                 }
             }
             WM_DRAG => self.drag((e.w.0 > 0).then(|| (e.point(), e.w.0 == 2))),
+            WM_TIMER if e.w.0 == TIMER_EDGE => self.watch_edge(),
+            WM_TIMER if e.w.0 == TIMER_GONE => {
+                let _ = unsafe { KillTimer(Some(self.input), TIMER_GONE) };
+                if !self.visible {
+                    self.show(false);
+                }
+            }
             WM_TIMER if e.w.0 == TIMER_SPRING => self.spring(),
             // Out of the panel: it would only cover the apps to drop into.
             WM_TIMER if e.w.0 == TIMER_GIVE => {

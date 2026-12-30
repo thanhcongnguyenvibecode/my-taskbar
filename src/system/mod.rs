@@ -24,7 +24,8 @@ pub mod winkey;
 use std::path::Path;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::Foundation::RECT;
+use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
@@ -53,6 +54,19 @@ pub fn open_with(target: &str, arguments: &str) {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
         ShellExecuteW(None, None, &target, &arguments, &folder, SW_SHOWNORMAL);
     });
+}
+
+/// Does what fills the screen want the mouse for itself? A game hides the pointer or locks it in; a film does neither while
+/// the mouse moves.
+pub fn playing() -> bool {
+    unsafe {
+        let mut c = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+        let mut clip = RECT::default();
+        let seen = GetCursorInfo(&mut c).is_ok() && c.flags == CURSOR_SHOWING && !c.hCursor.is_invalid();
+        let all = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        let free = GetClipCursor(&mut clip).is_err() || (clip.right - clip.left, clip.bottom - clip.top) >= all;
+        !seen || !free || SHQueryUserNotificationState() == Ok(QUNS_RUNNING_D3D_FULL_SCREEN)
+    }
 }
 
 pub fn warn(text: String) {

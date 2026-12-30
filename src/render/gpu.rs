@@ -7,6 +7,7 @@ use std::ops::Deref;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
+use std::time::Duration;
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -226,6 +227,9 @@ impl Device {
     }
 }
 
+/// How long things take to come and go.
+pub const GLIDE: Duration = Duration::from_millis(160);
+
 impl Gpu {
     /// `still`: capture one frame, then stop (the windows stay visible in screenshots).
     pub fn new(notify: HWND, monitor: HMONITOR, still: bool) -> Result<Gpu> {
@@ -278,7 +282,25 @@ impl Gpu {
 
     /// Fade in while rising by `rise` px. The desktop compositor plays it: no frames are drawn for it here.
     pub fn appear(&self, surface: &Surface, rise: f32) -> Result<()> {
-        const T: f32 = 0.16;
+        self.glide(surface, (0.0, 1.0), (rise, 0.0))
+    }
+
+    /// The other way round. It stays like that until `stand`.
+    pub fn leave(&self, surface: &Surface, fall: f32) -> Result<()> {
+        self.glide(surface, (1.0, 0.0), (0.0, fall))
+    }
+
+    /// In its place, to be seen, whatever came before.
+    pub fn stand(&self, surface: &Surface) -> Result<()> {
+        unsafe {
+            surface.visual.SetEffect(None)?;
+            surface.visual.SetOffsetY2(0.0)?;
+            self.dcomp.Commit()
+        }
+    }
+
+    fn glide(&self, surface: &Surface, opacity: (f32, f32), y: (f32, f32)) -> Result<()> {
+        const T: f32 = GLIDE.as_millis() as f32 / 1000.0;
         unsafe {
             // from + (to - from) * (1 - (1 - t/T)^3), as a cubic of t.
             let ease = |from: f32, to: f32| -> Result<IDCompositionAnimation> {
@@ -288,9 +310,9 @@ impl Gpu {
                 Ok(a)
             };
             let fade = self.dcomp.CreateEffectGroup()?;
-            fade.SetOpacity(&ease(0.0, 1.0)?)?;
+            fade.SetOpacity(&ease(opacity.0, opacity.1)?)?;
             surface.visual.SetEffect(&fade)?;
-            surface.visual.SetOffsetY(&ease(rise, 0.0)?)?;
+            surface.visual.SetOffsetY(&ease(y.0, y.1)?)?;
             self.dcomp.Commit()
         }
     }

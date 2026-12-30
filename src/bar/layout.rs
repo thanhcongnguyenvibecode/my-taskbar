@@ -76,6 +76,12 @@ pub fn place_of(base: &[Slot], x: f32) -> Option<(f32, usize)> {
     Some((x, apps().position(|s| x < s.x + s.w)?))
 }
 
+/// Does the mouse at `p` call the bar out over a film? Only on the last line of the screen, which ends at `bottom`: the
+/// buttons of players are right above it. `bar`: from where to where the bar would be, with some room on both sides.
+pub fn calls(p: (i32, i32), bottom: i32, bar: (i32, i32)) -> bool {
+    p.1 == bottom - 1 && p.0 >= bar.0 && p.0 < bar.1
+}
+
 /// Dock magnification: icons near `cursor` widen while the point under the cursor stays put.
 /// Returns the new slots, relative to the resting pill's left edge, and the new left and right edges.
 pub fn magnify(base: &[Slot], width: f32, cursor: f32, amount: f32, s: f32) -> (Vec<Slot>, f32, f32) {
@@ -128,6 +134,14 @@ mod tests {
             let now = out.iter().find(|b| b.kind == Kind::Chevron).unwrap();
             assert!((now.x - chevron.x).abs() < 0.01 && now.w == chevron.w);
         }
+    }
+
+    #[test]
+    fn only_the_last_line_calls_the_bar() {
+        let call = |x, y| calls((x, y), 1440, (900, 1700));
+        assert!(call(900, 1439) && call(1300, 1439));
+        assert!(!call(1300, 1438) && !call(1300, 1440), "a player's buttons, and the screen below");
+        assert!(!call(899, 1439) && !call(1700, 1439));
     }
 
     #[test]
