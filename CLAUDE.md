@@ -11,7 +11,7 @@ Taskbar liquid glass kiểu macOS cho Windows, viết bằng Rust, thay thế ta
 - Kiến trúc rõ ràng, dễ mở rộng; ít mã, ít thư viện (chỉ các crate `windows*`, thêm `winresource` lúc build).
 - Không để người dùng rơi vào cảnh không có taskbar nào.
 
-## Trạng thái (29/12/2026, bản 1.4.6)
+## Trạng thái (30/12/2026, bản 1.5.0)
 
 Đã xong: thanh, khay hệ thống, lịch, trung tâm điều khiển, menu, thông báo kính, kéo thả tệp, dải lấp dưới cửa sổ lớn, bảng Start, cài đặt / gỡ,
 cập nhật OTA. Bộ cài: `dist\MyTaskbar-Setup.exe`.
@@ -28,11 +28,11 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
-- Thanh hiện ở mép dưới lúc toàn màn hình (30/12/2026, chưa phát hành): đã thử với cửa sổ giả video (`edge.ps1`), người dùng đã thử YouTube thật, được. Game thật và màn hình phụ thì chưa.
-- Kéo tệp từ bảng Start (30/12/2026, chưa phát hành): đã kéo thật vào cửa sổ thử, cả đi qua icon (`give.ps1`). Photoshop, Illustrator, CapCut thật thì chưa; hình đi theo con trỏ cũng chưa xem.
-- Bảng Start hai cột khi tìm (30/12/2026, chưa phát hành): đã chạy thật với bản thử (tìm, icon lớn, lệnh của ứng dụng); chưa bấm thật các lệnh bên phải.
-- Kéo xếp icon, Win+1 đến 9, chấm đỏ (30/12/2026, chưa phát hành): đã thử phần kéo trong bộ nhớ (`moving_an_app`) và xác nhận thanh giữ được hai hotkey; chưa kéo bằng chuột thật, chưa bấm phím thật, chưa có thông báo thật.
-- Trang âm thanh (30/12/2026, chưa phát hành): đọc đúng thiết bị và ứng dụng; mới "chọn lại" đúng thiết bị đang dùng, chưa đổi sang thiết bị khác, chưa kéo âm lượng từng ứng dụng.
+- Thanh hiện ở mép dưới lúc toàn màn hình (1.5.0): đã thử với cửa sổ giả video (`edge.ps1`), người dùng đã thử YouTube thật, được. Game thật và màn hình phụ thì chưa.
+- Kéo tệp từ bảng Start (1.5.0): đã kéo thật vào cửa sổ thử, cả đi qua icon (`give.ps1`). Photoshop, Illustrator, CapCut thật thì chưa; hình đi theo con trỏ cũng chưa xem.
+- Bảng Start hai cột khi tìm (1.5.0): đã chạy thật với bản thử (tìm, icon lớn, lệnh của ứng dụng); chưa bấm thật các lệnh bên phải.
+- Kéo xếp icon, Win+1 đến 9, chấm đỏ (1.5.0): đã thử phần kéo trong bộ nhớ (`moving_an_app`) và xác nhận thanh giữ được hai hotkey; chưa kéo bằng chuột thật, chưa bấm phím thật, chưa có thông báo thật.
+- Trang âm thanh (1.5.0): đọc đúng thiết bị và ứng dụng; mới "chọn lại" đúng thiết bị đang dùng, chưa đổi sang thiết bị khác, chưa kéo âm lượng từng ứng dụng.
 - Độ sáng màn hình rời và kéo / lăn âm lượng: người dùng đã thử trên PC, đều được. Laptop với màn hình rời (Second screen only, mở rộng, nhân đôi), HDR và nút loa kèm pin thì chưa.
 - RAM từ 1.4.0 trên laptop thật (150 %, hai card).
 - Bấm icon của app nhiều cửa sổ thì hiện bảng xem trước (1.3.9): chưa thử tự động trên thanh thật.
