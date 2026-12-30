@@ -40,7 +40,7 @@ pub struct Entry {
     pub group: usize,
     /// Unset: not looked for yet. `None`: there is none.
     pub icon: OnceLock<Option<Image>>,
-    /// The same for what is in the file. Only looked for when it is to be seen.
+    /// The same for what is in the file, or a large icon. Only looked for when it is to be seen.
     pub picture: OnceLock<Option<Image>>,
 }
 

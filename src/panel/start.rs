@@ -13,12 +13,14 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Interface;
 
+use super::menu::Item;
 use super::{Outcome, View};
 use crate::bar::action::Action;
 use crate::render::gpu;
-use crate::render::ui::{Align, Font, Ui, rect};
+use crate::render::ui::{Align, BLUE, Font, RED, Ui, rect};
 use crate::system::find::{self, Finder, Found};
 use crate::system::start::{self, Entry, GROUPS, Lists};
+use crate::system::verbs;
 
 const PAD: f32 = 32.0;
 const COLS: usize = 8;
@@ -35,8 +37,15 @@ const HEAD: f32 = 44.0;
 /// Recent files.
 const LINE: f32 = 54.0;
 const LINES: usize = 3;
+/// While searching: what was found on the left, and what can be done with the one that is chosen on the right.
+const LIST: f32 = 396.0;
+const ENTRY: f32 = 46.0;
+const SIDE: D2D_RECT_F = D2D_RECT_F { left: PAD + LIST + 16.0, top: TOP + 2.0, right: PAD + INNER, bottom: TOP + BODY - 10.0 };
+/// One thing that can be done, and the first of them, which is to open it.
+const ACT: f32 = 32.0;
+const FIRST: f32 = 36.0;
 /// Pictures.
-const TILE: (f32, f32) = (INNER / 6.0, 126.0);
+const TILE: (f32, f32) = (LIST / 3.0, 126.0);
 pub const PHOTO: f32 = 100.0;
 const PHOTO_HIGH: f32 = 80.0;
 /// Programs from outside the Start menu that one search shows.
@@ -50,12 +59,19 @@ const TURN: f32 = 0.18;
 // Smaller ids are places in `pieces`.
 const USER: u32 = 1_000_000;
 const POWER: u32 = 1_000_001;
+/// The arrow of a piece, which chooses it; and what can be done with the chosen one.
+const PICK: u32 = 600_000;
+const ACTS: u32 = 500_000;
+/// The large picture of the chosen one, to be dragged like the small one.
+const LARGE: u32 = 499_999;
 
 enum Look {
     Title(String),
     Link(String),
     App(Arc<Entry>),
     Recent(Arc<Entry>, String),
+    /// Something found, with where it is; empty for an app.
+    Row(Arc<Entry>, String),
     /// A file by what is in it.
     Photo(Arc<Entry>),
     Card,
@@ -83,7 +99,21 @@ struct Piece {
     to: Option<To>,
 }
 
+struct Act {
+    glyph: &'static str,
+    text: String,
+    action: Action,
+    /// Goes above it.
+    title: Option<&'static str>,
+}
+
 pub struct Start {
+    bar: HWND,
+    /// While searching: what the right side is about, and what that offers.
+    chosen: Option<Arc<Entry>>,
+    /// Something else was typed: begin with the first one again.
+    anew: bool,
+    acts: Vec<Act>,
     lists: Lists,
     query: String,
     finder: Finder,
@@ -110,7 +140,7 @@ pub struct Start {
 impl Start {
     /// `px`: size of the icons. `photo`: of the pictures.
     pub fn new(bar: HWND, px: i32, photo: i32) -> Start {
-        let mut s = Start { lists: start::lists(), query: String::new(), finder: Finder::new(bar, px, photo), found: Found::default(), selected: false, all_pins: false, all_recent: false, listing: false, group: None, pieces: vec![], height: 0.0, top: 0.0, turned: None, icons: Default::default(), photos: Default::default() };
+        let mut s = Start { bar, chosen: None, anew: false, acts: vec![], lists: start::lists(), query: String::new(), finder: Finder::new(bar, px, photo), found: Found::default(), selected: false, all_pins: false, all_recent: false, listing: false, group: None, pieces: vec![], height: 0.0, top: 0.0, turned: None, icons: Default::default(), photos: Default::default() };
         s.arrange();
         s
     }
@@ -123,14 +153,14 @@ impl Start {
         if !q.is_empty() {
             let mut found: Vec<_> = l.all.iter().filter_map(|e| Some((start::rank(&e.name, q)?, e))).collect();
             found.sort_by_key(|f| f.0);
-            out.apps(found.into_iter().map(|f| f.1));
+            out.rows(found.into_iter().map(|f| (f.1.clone(), String::new())).collect());
             // Below the apps, however well they match: many are installers and tools.
             let mut others: Vec<_> = l.others.iter().filter_map(|e| Some((start::rank(&e.name, q)?, e))).collect();
             others.sort_by_key(|f| f.0);
             let folder = |e: &Entry| Path::new(&e.launch).parent().map(|p| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()).unwrap_or_default();
             if !others.is_empty() {
                 out.head("Chương trình khác", None);
-                out.recent(others.into_iter().take(OTHERS).map(|(_, e)| (e.clone(), folder(e))).collect());
+                out.rows(others.into_iter().take(OTHERS).map(|(_, e)| (e.clone(), folder(e))).collect());
             }
             // Files used lately are known at once. The rest comes from the index a moment later, below them, so that nothing
             // moves away from under the mouse. Until then what was found for the letters before is narrowed down.
@@ -139,17 +169,13 @@ impl Start {
             files.extend(self.found.files.iter().filter(|e| start::rank(&e.name, q).is_some() && had.insert(&e.launch)).map(|e| (e.clone(), folder(e))));
             let (photos, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| find::is_picture(&f.0.launch));
             let photos: Vec<_> = photos.into_iter().map(|p| p.0).take(find::PICTURES).collect();
-            self.photos.borrow_mut().retain(|path, _| photos.iter().any(|p| p.launch == *path));
-            if photos.iter().any(|p| p.picture.get().is_none()) {
-                self.finder.show(photos.clone());
-            }
             if !photos.is_empty() {
                 out.head("Ảnh và video", None);
                 out.photos(photos);
             }
             if !files.is_empty() {
                 out.head("Tệp và thư mục", None);
-                out.recent(files);
+                out.rows(files);
             }
             // Without apps the first line is what Enter opens, so the title goes after it in the list, not on screen.
             if matches!(out.0.first(), Some(Piece { look: Look::Title(_), .. })) {
@@ -184,6 +210,108 @@ impl Start {
         }
         (self.pieces, self.height) = (out.0, out.1);
         self.top = self.top.min(self.last_top());
+        self.choose_again();
+    }
+
+    /// After a change of what was found: stay with what was chosen, or begin with the first.
+    fn choose_again(&mut self) {
+        let found = || self.pieces.iter().filter(|_| !self.query.trim().is_empty()).filter_map(entry_of);
+        let anew = std::mem::take(&mut self.anew);
+        let next = found().find(|e| !anew && self.chosen.as_ref().is_some_and(|c| c.launch == e.launch)).or_else(|| found().next()).cloned();
+        self.choose(next);
+        let photos = || self.pieces.iter().filter_map(|p| if let Look::Photo(e) = &p.look { Some(e) } else { None });
+        let wanted: Vec<_> = self.chosen.iter().chain(photos()).cloned().collect();
+        self.photos.borrow_mut().retain(|path, _| wanted.iter().any(|p| p.launch == *path));
+        if wanted.iter().any(|p| p.picture.get().is_none()) {
+            self.finder.show(wanted);
+        }
+    }
+
+    fn choose(&mut self, e: Option<Arc<Entry>>) {
+        let same = matches!((&self.chosen, &e), (Some(a), Some(b)) if a.launch == b.launch);
+        self.chosen = e;
+        if same {
+            return;
+        }
+        self.acts.clear();
+        if let Some(e) = &self.chosen {
+            self.acts.push(Act { glyph: "", text: "Mở".into(), action: Action::Open(e.launch.clone()), title: None });
+            verbs::ask_soon(self.bar, e.launch.clone(), self.is_app(e));
+        }
+    }
+
+    fn is_app(&self, e: &Entry) -> bool {
+        self.lists.all.iter().any(|a| a.launch == e.launch)
+    }
+
+    /// Where the chosen one is among the pieces.
+    fn chosen_at(&self) -> Option<u32> {
+        let c = self.chosen.as_ref()?;
+        self.pieces.iter().position(|p| entry_of(p).is_some_and(|e| e.launch == c.launch)).map(|i| i as u32)
+    }
+
+    /// Where each of `acts` is.
+    fn places(&self) -> Vec<D2D_RECT_F> {
+        let mut y = SIDE.top + 158.0;
+        self.acts.iter().enumerate().map(|(i, a)| {
+            if a.title.is_some() {
+                y += 24.0;
+            }
+            let r = rect(SIDE.left + 12.0, y, SIDE.right - SIDE.left - 24.0, if i == 0 { FIRST } else { ACT });
+            y = r.bottom + if i == 0 { 8.0 } else { 0.0 };
+            r
+        }).collect()
+    }
+
+    /// The right side while searching.
+    fn paint_side(&self, ui: &mut Ui) {
+        let Some(e) = &self.chosen else { return };
+        ui.card(SIDE, 18.0);
+        let (x, w) = (SIDE.left + 12.0, SIDE.right - SIDE.left - 24.0);
+        let file = !self.is_app(e);
+        if file {
+            ui.hits.push((rect(x, SIDE.top + 8.0, w, 94.0), LARGE));
+        }
+        match self.photo(ui, e) {
+            Some(b) => {
+                let size = unsafe { b.GetSize() };
+                let (wide, high) = if find::is_picture(&e.launch) { (w, 86.0) } else { (68.0, 68.0) };
+                let k = (wide / size.width).min(high / size.height);
+                let (pw, ph) = (size.width * k, size.height * k);
+                let at = rect(x + (w - pw) / 2.0, SIDE.top + 12.0 + (86.0 - ph) / 2.0, pw, ph);
+                if find::is_picture(&e.launch) { ui.photo(&b, at, 6.0) } else { ui.image(&b, at) }
+            }
+            // Until the large one is there.
+            None => self.draw_icon(ui, e, x + (w - ICON) / 2.0, SIDE.top + 12.0 + (86.0 - ICON) / 2.0, ICON),
+        }
+        ui.ink(0.95);
+        ui.heading(&e.name, rect(x, SIDE.top + 104.0, w, 36.0));
+        // Unless the name needs the room.
+        if !file && e.name.chars().count() < 30 {
+            ui.ink(0.6);
+            ui.text("Ứng dụng", Font::Small, Align::Center, rect(x, SIDE.top + 126.0, w, 16.0));
+        }
+        for (i, (a, r)) in self.acts.iter().zip(self.places()).enumerate() {
+            let id = ACTS + i as u32;
+            if let Some(t) = a.title {
+                ui.ink(0.6);
+                ui.text(t, Font::Small, Align::Left, rect(r.left + 8.0, r.top - 20.0, w, 18.0));
+            }
+            if i == 0 {
+                ui.color(BLUE, 1.0);
+                ui.fill(r, FIRST / 2.0);
+                ui.button(r, id, FIRST / 2.0);
+                ui.color([1.0; 3], 1.0);
+                ui.text(&a.text, Font::Bold, Align::Center, r);
+                continue;
+            }
+            ui.button(r, id, 10.0);
+            if matches!(&a.action, Action::Verb(_, v) if v == "uninstall") {
+                ui.color(RED, 1.0);
+            }
+            ui.text(a.glyph, Font::Glyph, Align::Center, rect(r.left + 4.0, r.top, 28.0, ACT));
+            ui.text(&a.text, Font::Body, Align::Left, rect(r.left + 40.0, r.top, w - 46.0, ACT));
+        }
     }
 
     /// The apps of a group, pinned ones first: only three or four show on its card.
@@ -262,6 +390,18 @@ impl Start {
                 ui.ink(0.6);
                 ui.text(note, Font::Small, Align::Left, rect(r.left + 50.0, r.top + 25.0, w - 56.0, 16.0));
             }
+            Look::Row(e, note) => {
+                self.draw_icon(ui, e, r.left + 10.0, r.top + (h - 28.0) / 2.0, 28.0);
+                ui.ink(0.95);
+                let room = w - 50.0 - 40.0;
+                if note.is_empty() {
+                    ui.text(&e.name, Font::Body, Align::Left, rect(r.left + 50.0, r.top, room, h));
+                } else {
+                    ui.text(&e.name, Font::Body, Align::Left, rect(r.left + 50.0, r.top + 5.0, room, 18.0));
+                    ui.ink(0.6);
+                    ui.text(note, Font::Small, Align::Left, rect(r.left + 50.0, r.top + 22.0, room, 16.0));
+                }
+            }
             Look::Photo(e) => {
                 let (x, y) = (r.left + (w - PHOTO) / 2.0, r.top + 5.0);
                 match self.photo(ui, e) {
@@ -335,9 +475,17 @@ impl Pieces {
         self.1 += n.div_ceil(LINES) as f32 * LINE + 6.0;
     }
 
+    fn rows(&mut self, all: Vec<(Arc<Entry>, String)>) {
+        for (e, note) in all {
+            self.add(rect(0.0, self.1 + 1.0, LIST, ENTRY - 2.0), Look::Row(e.clone(), note), Some(To::Open(e)));
+            self.1 += ENTRY;
+        }
+        self.1 += 6.0;
+    }
+
     fn photos(&mut self, all: Vec<Arc<Entry>>) {
         let (n, (w, h)) = (all.len(), TILE);
-        let across = (INNER / w) as usize;
+        let across = (LIST / w).round() as usize;
         for (i, e) in all.into_iter().enumerate() {
             let (x, y) = ((i % across) as f32 * w, self.1 + (i / across) as f32 * h);
             self.add(rect(x + 2.0, y + 2.0, w - 4.0, h - 4.0), Look::Photo(e.clone()), Some(To::Open(e)));
@@ -366,6 +514,11 @@ impl Pieces {
     }
 }
 
+/// What was found that this piece stands for.
+fn entry_of(p: &Piece) -> Option<&Arc<Entry>> {
+    if let Look::Row(e, _) | Look::Photo(e) = &p.look { Some(e) } else { None }
+}
+
 /// Which of `all` arrow `k` leads to from `from`: the nearest one on that side, straight ahead before sideways.
 fn neighbour(from: D2D_RECT_F, all: impl Iterator<Item = (u32, D2D_RECT_F)>, k: VIRTUAL_KEY) -> Option<u32> {
     let mid = |r: &D2D_RECT_F| ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
@@ -382,6 +535,16 @@ fn neighbour(from: D2D_RECT_F, all: impl Iterator<Item = (u32, D2D_RECT_F)>, k: 
     })
     .min_by(|a, b| a.1.total_cmp(&b.1))
     .map(|n| n.0)
+}
+
+impl Start {
+    /// Choose something else of what was found.
+    fn pick(&mut self, e: Option<Arc<Entry>>) {
+        if e.is_some() {
+            self.choose(e);
+            self.choose_again(); // for its picture
+        }
+    }
 }
 
 impl View for Start {
@@ -424,19 +587,32 @@ impl View for Start {
                 if at.bottom <= TOP || at.top >= TOP + BODY {
                     continue;
                 }
+                let (id, picked) = (i as u32, entry_of(p).is_some_and(|e| self.chosen.as_ref().is_some_and(|c| c.launch == e.launch)));
+                if picked {
+                    ui.card(at, 12.0);
+                }
                 if p.to.is_some() {
                     // Only the part in sight can be pressed; the light is cut off by the clip anyway.
-                    ui.button(at, i as u32, 12.0);
+                    ui.button(at, id, 12.0);
                     if let Some(hit) = ui.hits.last_mut() {
                         (hit.0.top, hit.0.bottom) = (at.top.max(TOP), at.bottom.min(TOP + BODY));
                     }
                 }
                 self.draw(ui, p, at);
+                if entry_of(p).is_some() && (picked || ui.hover == Some(id) || ui.hover == Some(PICK + id)) {
+                    let arrow = if matches!(p.look, Look::Photo(_)) { rect(at.right - 28.0, at.top + 2.0, 26.0, 26.0) } else { rect(at.right - 34.0, at.top + (at.bottom - at.top - 28.0) / 2.0, 28.0, 28.0) };
+                    if arrow.top >= TOP && arrow.bottom <= TOP + BODY {
+                        ui.button(arrow, PICK + id, 14.0);
+                        ui.ink(0.7);
+                        ui.text("\u{E76C}", Font::SmallGlyph, Align::Center, arrow);
+                    }
+                }
             }
         });
+        self.paint_side(ui);
         if self.last_top() > 0.0 {
             ui.ink(0.3);
-            ui.fill(rect(W - 11.0, TOP + top / self.height * BODY, 3.0, BODY / self.height * BODY), 1.5);
+            ui.fill(rect(if self.chosen.is_some() { PAD + LIST + 6.0 } else { W - 11.0 }, TOP + top / self.height * BODY, 3.0, BODY / self.height * BODY), 1.5);
         }
 
         let y = TOP + BODY;
@@ -459,6 +635,17 @@ impl View for Start {
         let to = match id {
             USER => return Outcome::Do(Action::Open("ms-settings:yourinfo".into())),
             POWER => return Outcome::Ask(Action::PowerMenu),
+            PICK..USER => {
+                let e = self.pieces.get((id - PICK) as usize).and_then(entry_of).cloned();
+                self.pick(e);
+                return Outcome::Keep;
+            }
+            ACTS..PICK => {
+                let Some(a) = self.acts.get((id - ACTS) as usize).map(|a| a.action.clone()) else { return Outcome::Keep };
+                // What becomes of pins is seen here.
+                let stay = matches!(a, Action::ToggleStartPin(_) | Action::StartPinFirst(_) | Action::ToggleBarPin(..));
+                return if stay { Outcome::Ask(a) } else { Outcome::Do(a) };
+            }
             _ => self.pieces.get(id as usize).and_then(|p| p.to.clone()),
         };
         match to {
@@ -474,10 +661,22 @@ impl View for Start {
         Outcome::Keep
     }
 
+    fn file(&self, id: u32) -> Option<String> {
+        let e = match id {
+            LARGE => self.chosen.clone()?,
+            _ => match self.pieces.get(id as usize)?.to.clone()? {
+                To::Open(e) => e,
+                _ => return None,
+            },
+        };
+        // Not an app, which has no file to give.
+        (!self.is_app(&e) && Path::new(&e.launch).is_absolute()).then(|| e.launch.clone())
+    }
+
     fn menu(&self, id: u32) -> Option<Action> {
+        let id = if (PICK..USER).contains(&id) { id - PICK } else { id };
         let Some(To::Open(e)) = self.pieces.get(id as usize)?.to.clone() else { return None };
-        let app = self.lists.all.iter().any(|a| a.launch == e.launch);
-        Some(if app { Action::AppMenu(e.launch.clone()) } else { Action::FileMenu(e.launch.clone()) })
+        Some(if self.is_app(&e) { Action::AppMenu(e.launch.clone()) } else { Action::FileMenu(e.launch.clone()) })
     }
 
     fn typed(&mut self, c: char) -> bool {
@@ -501,6 +700,7 @@ impl View for Start {
         }
         (self.top, self.turned) = (0.0, None);
         self.finder.ask(self.query.trim());
+        self.anew = true;
         self.arrange();
         true
     }
@@ -510,15 +710,34 @@ impl View for Start {
             return None;
         }
         self.selected = false;
+        let from = match from {
+            // Up and down on the right side, and back to the left.
+            Some(id @ ACTS..PICK) => {
+                return match k {
+                    VK_LEFT => self.chosen_at(),
+                    VK_UP => Some(id.max(ACTS + 1) - 1),
+                    VK_DOWN => Some((id + 1).min(ACTS + self.acts.len().max(1) as u32 - 1)),
+                    _ => Some(id),
+                };
+            }
+            Some(id @ PICK..USER) => Some(id - PICK),
+            from => from,
+        };
         let all = || self.pieces.iter().enumerate().filter(|(_, p)| p.to.is_some()).map(|(i, p)| (i as u32, p.r));
         let to = match from.and_then(|i| self.pieces.get(i as usize)) {
-            Some(p) => neighbour(p.r, all(), k).or(from)?,
+            Some(p) => match neighbour(p.r, all(), k) {
+                None if k == VK_RIGHT && self.chosen.is_some() => return Some(ACTS),
+                to => to.or(from)?,
+            },
             None => all().find(|(_, r)| r.top >= self.top)?.0,
         };
         let r = self.pieces[to as usize].r;
         // With the title above it, when there is one.
         let least = r.bottom + 8.0 - BODY;
         self.scroll(self.top.clamp(least, (r.top - HEAD).max(least)));
+        if let Some(e) = entry_of(&self.pieces[to as usize]).cloned() {
+            self.pick(Some(e));
+        }
         Some(to)
     }
 
@@ -529,6 +748,28 @@ impl View for Start {
     fn refresh(&mut self) {
         (self.lists, self.found) = (start::lists(), find::found());
         self.arrange();
+    }
+
+    fn refresh_at(&mut self, hover: Option<u32>) -> Option<u32> {
+        // More was found: what was under the mouse or the arrow keys may have moved.
+        let was = hover.and_then(|h| self.pieces.get(h as usize)).and_then(entry_of).map(|e| e.launch.clone());
+        self.refresh();
+        let now = was.and_then(|l| self.pieces.iter().position(|p| entry_of(p).is_some_and(|e| e.launch == l)));
+        now.map(|i| i as u32).or(hover)
+    }
+
+    fn offer(&mut self, of: &str, [others, pins, recent, last]: [Vec<Item>; 4]) {
+        if self.chosen.as_ref().is_none_or(|c| c.launch != of) {
+            return;
+        }
+        self.acts.truncate(1);
+        // Files opened lately get the room that is left. What removes the app keeps its distance.
+        let room = SIDE.bottom - SIDE.top - 158.0 - FIRST - 8.0 - 48.0 - 10.0 - (others.len() + pins.len() + last.len()) as f32 * ACT;
+        let few = (room / ACT).max(0.0) as usize;
+        for (rows, title) in [(others, None), (pins, None), (recent.into_iter().take(few).collect(), Some("Mở gần đây")), (last, Some(""))] {
+            let rows = rows.into_iter().filter_map(|i| if let Item::Row(glyph, text, action) = i { Some((glyph, text, action)) } else { None });
+            self.acts.extend(rows.enumerate().map(|(i, (glyph, text, action))| Act { glyph, text, action, title: title.filter(|_| i == 0) }));
+        }
     }
 
     fn moving(&self) -> bool {
@@ -568,5 +809,79 @@ mod tests {
         assert_eq!(go(3, VK_DOWN), Some(6));
         assert_eq!(go(6, VK_UP), Some(4));
         assert_eq!(go(0, VK_UP), None);
+    }
+
+    fn searching(apps: &[(&str, &str)], q: &str) -> Start {
+        let mut s = Start::new(HWND::default(), 72, 200);
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let mut icons = crate::system::icons::Icons::new(72, false);
+        let mut large = crate::system::icons::Icons::new(200, false);
+        s.lists.all = apps.iter().map(|(name, launch)| {
+            let e = Entry { name: name.to_string(), launch: launch.to_string(), ..Default::default() };
+            let _ = (e.icon.set(icons.read(launch)), e.picture.set(large.read(launch)));
+            Arc::new(e)
+        }).collect();
+        q.chars().for_each(|c| _ = s.typed(c));
+        s
+    }
+
+    const SOME: [(&str, &str); 4] = [("Notepad", r"C:\Windows\System32\notepad.exe"), ("Narrator", r"C:\Windows\System32\narrator.exe"), ("Nén tệp", r"C:\Windows\explorer.exe"), ("Registry", r"C:\Windows\regedit.exe")];
+
+    fn offers(s: &mut Start, of: &str) {
+        let row = |glyph, text: &str, verb: &str| Item::Row(glyph, text.into(), Action::Verb(of.into(), verb.into()));
+        let recent = (1..=5).map(|i| row("\u{E8A5}", &format!("Ghi chú {i}.txt"), "x")).collect();
+        s.offer(of, [vec![row("\u{E7EF}", "Chạy với quyền quản trị", "runas"), row("\u{E838}", "Mở vị trí tệp", "x")], vec![Item::Row("\u{E718}", "Ghim vào Start".into(), Action::ToggleStartPin(of.into())), row("\u{E77A}", "Bỏ ghim khỏi thanh", "x")], recent, vec![row("\u{E74D}", "Gỡ cài đặt", "uninstall")]]);
+    }
+
+    #[test]
+    fn what_is_offered_belongs_to_what_is_chosen() {
+        let mut s = searching(&SOME, "n");
+        let first = s.chosen.clone().unwrap().launch.clone();
+        assert_eq!((s.chosen_at(), s.acts.len()), (Some(0), 1));
+        offers(&mut s, "something else");
+        assert_eq!(s.acts.len(), 1, "late news about another app");
+        offers(&mut s, &first);
+        assert!(s.acts.len() > 6 && s.places().last().unwrap().bottom <= SIDE.bottom, "all of it fits");
+        // Right to what can be done, down, back.
+        assert_eq!(s.step(Some(0), VK_RIGHT), Some(ACTS));
+        assert_eq!((s.step(Some(ACTS), VK_DOWN), s.step(Some(ACTS), VK_UP)), (Some(ACTS + 1), Some(ACTS)));
+        assert_eq!(s.step(Some(ACTS + 1), VK_LEFT), Some(0));
+        assert!(matches!(s.click(ACTS + 3), Outcome::Ask(Action::ToggleStartPin(_))), "the panel stays");
+        // Another one: nothing of the first may be left, least of all what removes it.
+        assert_eq!(s.step(Some(0), VK_DOWN), Some(1));
+        assert!(s.chosen.as_ref().unwrap().launch != first && s.acts.len() == 1);
+        assert!(matches!(s.click(PICK), Outcome::Keep));
+        assert_eq!(s.chosen.as_ref().unwrap().launch, first);
+        // The mouse alone chooses nothing, and pressing opens at once.
+        assert!(matches!(s.click(1), Outcome::Do(Action::Open(_))));
+        assert_eq!((s.file(0), s.file(LARGE)), (None, None), "an app is not a file");
+        s.lists.all.clear();
+        assert_eq!((s.file(0), s.file(LARGE)), (Some(first.clone()), Some(first)));
+        s.typed('\u{7f}');
+        assert!(s.chosen.is_none() && s.acts.is_empty(), "no longer searching");
+    }
+
+    /// `cargo test picture_of_a_search -- --ignored`
+    #[test]
+    #[ignore]
+    fn picture_of_a_search() {
+        let mut s = searching(&SOME, "n");
+        let of = s.chosen.clone().unwrap().launch.clone();
+        offers(&mut s, &of);
+        let file = |name: &str| (Arc::new(Entry { name: name.into(), launch: format!(r"C:\Users\An\Downloads\{name}"), ..Default::default() }), "Downloads".to_string());
+        let mut out = Pieces(std::mem::take(&mut s.pieces), s.height);
+        out.head("Ảnh và video", None);
+        out.photos(["Nền.png", "Bản vẽ.psd", "Nhà mẫu.mp4", "n1.jpg"].map(|n| file(n).0).into());
+        out.head("Tệp và thư mục", None);
+        out.rows(vec![file("Nội dung.docx"), file("Ngân sách 2027.xlsx")]);
+        (s.pieces, s.height) = (out.0, out.1);
+        for (name, light) in [("search", false), ("search-light", true)] {
+            // Those of the first picture are of no use to the second.
+            (s.icons, s.photos) = Default::default();
+            crate::render::ui::picture(&format!("target/test/{name}.png"), s.size(), 1.5, light, |ui| {
+                ui.hover = Some(1);
+                s.paint(ui);
+            });
+        }
     }
 }

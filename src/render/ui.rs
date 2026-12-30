@@ -282,6 +282,11 @@ impl Ui<'_> {
         unsafe { self.c.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER) };
     }
 
+    /// A name in the middle, on two lines if need be.
+    pub fn heading(&self, t: &str, r: D2D_RECT_F) {
+        self.write(t, Font::Bold, Align::Center, true, r);
+    }
+
     /// Small text centred below something, on as many lines as fit.
     pub fn label(&self, t: &str, r: D2D_RECT_F) {
         self.write(t, Font::Small, Align::Center, true, r);

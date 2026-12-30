@@ -40,6 +40,7 @@ fn main() {
             let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
             return system::icons::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(48), has("bigger"));
         }
+        Some(system::verbs::FLAG) => return system::verbs::serve(args.get(1).map_or("", |a| a)),
         Some("--install") => setup::install(),
         Some("--uninstall") => setup::uninstall(has("--quiet")),
         // The installer is this same exe under another name.

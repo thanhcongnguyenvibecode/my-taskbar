@@ -16,6 +16,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
@@ -52,6 +53,10 @@ pub trait View {
     fn radius(&self) -> f32 {
         20.0
     }
+    /// The file that button `_id` stands for: it can be dragged into an app.
+    fn file(&self, _id: u32) -> Option<String> {
+        None
+    }
     /// Is `id` a slider?
     fn slides(&self, _id: u32) -> bool {
         false
@@ -73,6 +78,13 @@ pub trait View {
     }
     /// What it shows changed in the background.
     fn refresh(&mut self) {}
+    /// The same, returning where button `hover` is now.
+    fn refresh_at(&mut self, hover: Option<u32>) -> Option<u32> {
+        self.refresh();
+        hover
+    }
+    /// What can be done with `_of`, for a panel that shows that: with the shell's help, pins, files opened lately, removing it.
+    fn offer(&mut self, _of: &str, _rows: [Vec<menu::Item>; 4]) {}
     /// Windows to show live, and where. Does not change while the panel is open.
     fn thumbs(&self) -> Vec<(HWND, D2D_RECT_F)> {
         vec![]
@@ -128,6 +140,8 @@ pub struct Panel {
     /// A menu is open for what `hover` says: that stays lit.
     held: bool,
     sliding: Option<u32>,
+    /// A file is held down: a click, until the mouse has moved some way from here.
+    grabbed: Option<(String, f32, f32)>,
     /// The button that is down now went down for the second time.
     double: bool,
     /// An app was asked for its menu, and since when it has the focus for that: the panel stays as long as the menu.
@@ -140,7 +154,7 @@ pub struct Panel {
 impl Panel {
     pub fn new(passive: bool) -> Result<Panel> {
         let hwnd = window::create(WS_EX_NOREDIRECTIONBITMAP | if passive { WS_EX_NOACTIVATE } else { Default::default() })?;
-        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], thumbs: vec![], hover: None, held: false, sliding: None, double: false, asked: false, menu: None, turn: 0 })
+        Ok(Panel { hwnd, passive, dirty: false, surface: None, view: None, owner: 0, rect: RECT::default(), s: 1.0, shown: false, hits: vec![], thumbs: vec![], hover: None, held: false, sliding: None, grabbed: None, double: false, asked: false, menu: None, turn: 0 })
     }
 
     pub fn owner(&self) -> Option<u32> {
@@ -168,7 +182,7 @@ impl Panel {
         };
         let left = left.min(area.right - pw + slack).max(area.left - slack);
         self.rect = RECT { left, top: bottom - ph, right: left + pw, bottom };
-        (self.asked, self.menu) = (false, None);
+        (self.asked, self.menu, self.grabbed) = (false, None, None);
         (self.s, self.owner, self.hover, self.held, self.sliding, self.turn) = (s, owner, None, false, None, 0);
         self.surface = Some(gpu.surface(self.hwnd)?);
         self.view = Some(view);
@@ -250,7 +264,14 @@ impl Panel {
 
     pub fn refresh(&mut self) {
         if let Some(v) = &mut self.view {
-            v.refresh();
+            self.hover = v.refresh_at(self.hover);
+            self.dirty = true;
+        }
+    }
+
+    pub fn offer(&mut self, of: &str, rows: [Vec<menu::Item>; 4]) {
+        if let Some(v) = &mut self.view {
+            v.offer(of, rows);
             self.dirty = true;
         }
     }
@@ -355,6 +376,11 @@ impl Panel {
         let (x, y) = self.at(e);
         let view = self.view.as_mut()?;
         match e.msg {
+            WM_MOUSEMOVE if let Some((_, x0, y0)) = self.grabbed && (x - x0).hypot(y - y0) > 5.0 => {
+                let file = self.grabbed.take().filter(|_| e.w.0 & MK_LBUTTON.0 as usize != 0)?.0;
+                let _ = unsafe { ReleaseCapture() };
+                return Some(Action::DragFile(file));
+            }
             WM_MOUSELEAVE | WM_MOUSEMOVE if self.held => {}
             WM_MOUSELEAVE => {
                 (self.hover, self.dirty) = (None, true);
@@ -378,10 +404,17 @@ impl Panel {
                     self.sliding = Some(id);
                     unsafe { SetCapture(self.hwnd) };
                     self.slide(id, x);
+                } else if let Some(file) = id.and_then(|id| view.file(id)) {
+                    self.grabbed = Some((file, x, y));
+                    // Moved quickly, it is outside by the next message.
+                    unsafe { SetCapture(self.hwnd) };
                 }
             }
             WM_LBUTTONUP => {
                 let double = std::mem::take(&mut self.double);
+                if self.grabbed.take().is_some() {
+                    let _ = unsafe { ReleaseCapture() };
+                }
                 if self.sliding.take().is_some() {
                     let _ = unsafe { ReleaseCapture() };
                     return None;

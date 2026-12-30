@@ -28,6 +28,8 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
+- Kéo tệp từ bảng Start (30/12/2026, chưa phát hành): đã kéo thật vào cửa sổ thử, cả đi qua icon (`give.ps1`). Photoshop, Illustrator, CapCut thật thì chưa; hình đi theo con trỏ cũng chưa xem.
+- Bảng Start hai cột khi tìm (30/12/2026, chưa phát hành): đã chạy thật với bản thử (tìm, icon lớn, lệnh của ứng dụng); chưa bấm thật các lệnh bên phải.
 - Kéo xếp icon, Win+1 đến 9, chấm đỏ (30/12/2026, chưa phát hành): đã thử phần kéo trong bộ nhớ (`moving_an_app`) và xác nhận thanh giữ được hai hotkey; chưa kéo bằng chuột thật, chưa bấm phím thật, chưa có thông báo thật.
 - Trang âm thanh (30/12/2026, chưa phát hành): đọc đúng thiết bị và ứng dụng; mới "chọn lại" đúng thiết bị đang dùng, chưa đổi sang thiết bị khác, chưa kéo âm lượng từng ứng dụng.
 - Độ sáng màn hình rời và kéo / lăn âm lượng: người dùng đã thử trên PC, đều được. Laptop với màn hình rời (Second screen only, mở rộng, nhân đôi), HDR và nút loa kèm pin thì chưa.
@@ -73,6 +75,7 @@ gọi `Bars::handle`, rồi `Bars::frame` nếu có gì cần vẽ. Không có g
 | `WM_SCREENS` (+13) | `system/taskbar.rs` | Explorer vừa hiện taskbar trên một màn hình phụ |
 | `WM_FOUND` (+14) | `system/find.rs` | Có kết quả tìm tệp, hoặc icon của chúng (luồng chỉ sống khi bảng Start mở) |
 | `WM_SPEAKER` (+15) | `system/speaker.rs` | Âm lượng hoặc thiết bị âm thanh đổi (luồng sống suốt, chỉ thức khi Windows báo) |
+| `WM_GIVEN` (+16) | `system/drop.rs` | Kéo tệp từ bảng Start ra ngoài đã xong (luồng chỉ sống trong lúc kéo) |
 | `WM_VERBS` (+11) | `system/verbs.rs` | Shell đã trả lời chuột phải trên một ứng dụng của bảng Start có những lệnh gì |
 
 Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (Start / lịch / điều khiển / icon ẩn / menu,
@@ -84,6 +87,7 @@ Nó cũng hỏi thanh mỗi 3 giây (`system/hang.rs`): 3 lần liền không tr
 Đọc tệp đó bằng `python -I scripts\test\dump.py`. Chỉ thấy khi luồng chính ngừng nhận tin nhắn; thanh vẽ sai mà vẫn trả lời thì không.
 
 Tiến trình thứ ba, `--icons <cỡ>`, đọc icon cho thanh và bảng Start (`system/icons.rs`) và chỉ sống trong lúc đọc.
+Tiến trình thứ tư, `--verbs <ứng dụng>`, hỏi shell có những lệnh gì cho một ứng dụng (`system/verbs.rs`), khoảng một phần mười giây.
 
 Muốn thêm: bảng mới → một `View` trong `src/panel/`; việc mới cho menu → một `Action`; nút trong trung tâm điều khiển → `ROUNDS` trong `panel/control.rs`,
 và nếu bật tắt được thì thêm `Command` + `State` trong `system/controls.rs`.
@@ -152,11 +156,16 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Zalo trên PC **không** dùng thông báo Windows mà tự vẽ cửa sổ 354x82 (Electron), nội dung chỉ đọc được khi đang hiện.
 - Thông báo gốc chỉ được làm trong suốt, vẫn là bản chính: bấm trên bản kính sẽ được chuyển sang nó. Không đọc được chữ
   trong 1,2 giây (`toasts.rs`) thì trả lại bản gốc: app vừa khởi động có thể trả lời chậm hơn mốc đó ở lần đầu.
+- Kéo tệp ra ngoài (`drop::give`) chạy ở luồng riêng: `DoDragDrop` là một vòng lặp, ở luồng chính thì thanh đứng yên và không đưa được cửa sổ lên để thả vào. Luồng đó phải `AttachThreadInput` với luồng chính, nếu không nó không biết nút chuột đang giữ;
+  và phải tự xem nút còn giữ không trước khi bắt đầu, nếu không tệp bị thả ngay tại chỗ.
 - Thả tệp luôn trả về COPY hoặc LINK, không bao giờ MOVE: MOVE khiến nguồn xóa tệp gốc.
 - Mục `shell:AppsFolder` không nhận thả tệp; `drop.rs` có đường dự phòng qua exe và `ActivateForFile`.
 - Ghim của Start gốc lấy bằng `Export-StartLayout` (PowerShell, ~1 giây) một lần mỗi lần chạy, tới khi người dùng đổi ghim trong bảng: khi đó
   `%APPDATA%\my-taskbar\start-pins.txt` là bản chính. Nhóm ứng dụng của Windows không đọc được: `group` trong `system/start.rs` đoán theo từ khóa.
 - Bảng Start được đọc trước 3 giây sau khi thanh chạy (`TIMER_AHEAD`): đọc lúc mở thì lần đầu phải chờ `Export-StartLayout` rồi mới tới icon.
+- Khi tìm, chỉ mũi tên hoặc nút `›` mới đổi mục đang chọn (`Start::chosen`), rê chuột thì không: chuột phải đi ngang các dòng khác để sang cột phải, đổi theo thì dễ bấm nhầm Gỡ cài đặt của ứng dụng khác.
+  Lệnh tới chậm chỉ được nhận nếu còn đúng mục đang chọn (`offer`).
+- Hỏi lệnh phải ở tiến trình riêng: làm trong thanh thì shell nạp phần mở rộng của mọi chương trình và giữ luôn (+4,6 MB). Icon lớn cũng vậy, tiến trình đọc nó nghỉ ngay sau khi đọc; `ALONE` không cho hai tiến trình này chạy cùng lúc.
 - Lệnh chuột phải trong bảng Start hỏi từ `IContextMenu` của chính Windows (`verbs.rs`, ~100 ms, luồng riêng) và cũng do nó thực hiện. Tệp gần đây lấy từ
   `IApplicationDocumentLists`. Lệnh riêng trong jump list của từng app (như "Cửa sổ ẩn danh") nằm trong tệp không công bố: không có. Với tệp thì không hỏi shell: nó nạp mọi phần mở rộng vào thanh.
 - Chương trình không có trong Start Menu (chỉ giải nén, như LK Magic) lấy từ chỉ mục Windows Search qua OLE DB (`system/index.rs`, ~50 ms, luồng nền), đọc cả danh sách
@@ -211,6 +220,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `scripts\test\` | Kiểm tra gì |
 |---|---|
 | `cargo test pictures -- --ignored` | Vẽ trung tâm điều khiển, trang âm thanh và icon loa ra `target\test\*.png` (nền phẳng, không có kính), không đụng màn hình: chạy được cả khi người dùng đang dùng máy |
+| `cargo test picture_of_a_search -- --ignored` | Vẽ bảng Start đang tìm ra `target\test\search*.png`, không đụng màn hình |
 | `cargo test moving_an_app -- --ignored` | Kéo icon, trả về bằng Esc, chấm đỏ: dựng thanh trong bộ nhớ, ảnh ở `target\test\bar-*.png`, không đụng màn hình và danh sách ghim |
 | `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |
 | `start.ps1` | Chụp bảng Start: ghim, cuộn, tìm, menu chuột phải, menu nguồn. Chỉ chạy khi máy rảnh: mất tiêu điểm là bảng đóng |
@@ -231,6 +241,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `desktop.ps1` | Nút "Về màn hình chính". Thu nhỏ mọi cửa sổ trong chốc lát |
 | `notify.ps1` | Thông báo Windows, thông báo app tự vẽ, trả lại bản gốc khi thanh bị giết |
 | `drag.ps1` | Kéo thả thật. **Chiếm chuột** khoảng 15 giây: chỉ chạy khi người dùng không dùng máy (`idle.ps1` cho biết số ms từ lần chạm chuột / phím cuối) |
+| `give.ps1` | Kéo ảnh từ bảng Start vào một cửa sổ thử, thẳng và qua icon. **Chiếm chuột** khoảng 10 giây; tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `memory.ps1` | RAM khi mở / đóng bảng 60 lần, rồi bảng Start 20 lần (thanh phải đang chạy) |
 | `lifecycle.ps1` | Cài, từ chối bản cập nhật bị sửa, cập nhật, đo, gỡ, trả lại khóa Run. Cần `build-dev.ps1 -Ota`, `release.ps1`, Python và chạy trong Terminal thật |
 
@@ -242,6 +253,7 @@ Số đo gần nhất (22/12/2026, Intel UHD, 165 Hz): RAM riêng 54–84 MB (b�
 nội dung chuyển động ngay sau thanh (kính phải vẽ lại);
 chuyển tháng khoảng 165 khung/giây.
 Trên PC (RTX 3060, 59 Hz, 24/12/2026, sau `settle`): đứng yên hay cuộn trang đều dưới 1 % một nhân, RAM riêng 66–67 MB, bảng Start hiện sau 30–80 ms.
+Tìm với bảng hai cột (`find.ps1`, PC, 30/12/2026, gồm mọi tiến trình): 94 MB sau 4 lần tìm, 86 MB khi đã đóng.
 Trung tâm điều khiển mở (PC, 30/12/2026): 78 MB, trang âm thanh cũng vậy; lúc nghỉ 65 MB, đều gồm cả tiến trình canh giữ.
 Hai thanh thử trên một màn hình (`two.ps1`, `--still`, 24/12/2026): 86 MB so với 79 MB của một thanh; mở Start 92 MB, sau vài menu 98 MB. Màn hình thứ hai thật còn thêm ảnh nền của nó: đo lại khi có.
 Tìm tệp (`find.ps1`, PC, 28/12/2026, thanh / mở Start / sau 4 lần tìm, chưa kể 2 MB của tiến trình canh giữ): 74 / 80 / 87 MB, bản 1.3.11 là 81 / 88 / 91 MB. Giả lập 150 % trên PC: 83 / 95 / 103 MB, bản 1.3.11

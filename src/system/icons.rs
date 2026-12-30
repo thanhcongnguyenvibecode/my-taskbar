@@ -5,7 +5,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Imaging::*;
@@ -19,6 +19,9 @@ use super::tray::Image;
 
 /// What the helper is started with; after it the size of the icons, and "bigger" if larger ones are welcome.
 pub const FLAG: &str = "--icons";
+
+/// Held while a helper is at work that ends right after: two at a time would take twice the memory.
+pub static ALONE: Mutex<()> = Mutex::new(());
 
 /// Goes before the name of a file whose contents are wanted as a picture. No name begins with it.
 const PICTURE: char = '?';
@@ -75,7 +78,7 @@ fn read(from: &mut impl Read) -> std::io::Result<Option<Image>> {
 }
 
 /// A helper stuck in a broken file would not notice that the bar is gone, and an update could not replace the exe.
-fn end_with_us(child: &Child) {
+pub fn end_with_us(child: &Child) {
     // Closed by Windows when this process ends, however that happens.
     static JOB: LazyLock<Option<usize>> = LazyLock::new(|| unsafe {
         let job = CreateJobObjectW(None, None).ok()?;

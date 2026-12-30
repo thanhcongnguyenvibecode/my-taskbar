@@ -12,7 +12,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-use super::icons::{Icons, tidy_memory};
+use super::icons::{ALONE, Icons, tidy_memory};
 use super::index::{Index, own, scopes_of_others};
 use super::start::{Entry, rank, words};
 use super::tray::Image;
@@ -74,7 +74,7 @@ impl Finder {
         let _ = self.names.send(query.into());
     }
 
-    /// These are in sight: get their pictures, and no longer those asked for before.
+    /// These are in sight: get their pictures (a large icon, for those that are none), and no longer those asked for before.
     pub fn show(&self, files: Vec<Arc<Entry>>) {
         let _ = self.pictures.send(files);
     }
@@ -121,7 +121,13 @@ fn show(wanted: Receiver<Vec<Arc<Entry>>>, px: i32, tell: impl Fn()) {
             if next.is_some() {
                 break;
             }
-            let _ = e.picture.set(icons.picture(&e.launch));
+            let _ = e.picture.set(if is_picture(&e.launch) { icons.picture(&e.launch) } else {
+                // One of these comes alone: the shell needs much memory for a large icon, so not a moment longer than that.
+                let _alone = ALONE.lock().unwrap();
+                let icon = icons.read(&e.launch);
+                icons.rest();
+                icon
+            });
             news = true;
             // Several at a time: each time the panel is drawn anew.
             if told.elapsed() > Duration::from_millis(40) {

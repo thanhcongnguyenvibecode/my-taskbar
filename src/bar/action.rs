@@ -26,6 +26,8 @@ pub enum Action {
     Open(String),
     /// A program or file, and what to pass to it.
     OpenWith(String, String),
+    /// Have the mouse carry this file, to be dropped into an app.
+    DragFile(String),
     /// These open next to the Start panel, which stays.
     PowerMenu,
     AppMenu(String),

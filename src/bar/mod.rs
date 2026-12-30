@@ -47,7 +47,7 @@ use crate::render::ui::{Fonts, Ui, light_theme};
 use crate::system::apps::{self, App, Icon, Ident, WM_ICONS};
 use crate::system::brightness;
 use crate::system::controls::{WM_CONTROLS, power};
-use crate::system::drop::{self, WM_DRAG};
+use crate::system::drop::{self, WM_DRAG, WM_GIVEN};
 use crate::system::screenshot::{self, WM_SHOT};
 use crate::system::find::WM_FOUND;
 use crate::system::speaker::{self, Speaker, WM_SPEAKER};
@@ -77,6 +77,8 @@ const TIMER_VERBS: usize = 8;
 /// The mouse has rested on an app long enough to show its windows / has left both for long enough to hide them.
 const TIMER_PEEK: usize = 9;
 const TIMER_UNPEEK: usize = 10;
+/// A file is being dragged out of the panel.
+const TIMER_GIVE: usize = 11;
 /// Above the strip the bar's glass sees its colour already this far up, dip: what scrolls there must not flicker in the
 /// bar's upper rim. Tooltips are higher.
 const CALM: f32 = 20.0;
@@ -149,6 +151,8 @@ pub struct Bar {
     popup: Panel,
     /// The app a menu was asked for, and where, until the shell has answered.
     asked: Option<(String, POINT)>,
+    /// What the shell said about the app chosen in the Start panel.
+    offered: Option<Options>,
     /// The same for a menu of an app on the bar: its identity, and where its icon is.
     asked_here: Option<(Ident, i32)>,
     /// The windows of the app under the mouse.
@@ -269,6 +273,7 @@ impl Bar {
                 panel,
                 popup,
                 asked: None,
+                offered: None,
                 asked_here: None,
                 preview,
                 peek: None,
@@ -1034,6 +1039,8 @@ impl Bar {
     fn open_start(&mut self) {
         self.close_preview();
         entries::refresh(self.input, self.start_px());
+        verbs::forget();
+        self.offered = None;
         self.open_at(self.middle(), true, Box::new(Start::new(self.input, self.start_px(), (start::PHOTO * self.s).ceil() as i32)), START);
     }
 
@@ -1070,38 +1077,55 @@ impl Bar {
     fn open_app_menu(&mut self, o: Options) {
         let _ = unsafe { KillTimer(Some(self.input), TIMER_VERBS) };
         let Some((launch, at)) = self.asked.take() else { return };
-        let lists = entries::lists();
-        let Some(e) = lists.all.iter().find(|e| e.launch == launch) else { return self.close_popup() };
-        let mut rows: Vec<_> = o.recent.into_iter().map(|(name, path)| {
-            let what = if o.exe.is_empty() { Action::Open(path) } else { Action::OpenWith(o.exe.clone(), format!("\"{path}\"")) };
-            Item::Row("\u{E8A5}", name, what)
-        }).collect();
+        let Some([others, pins, recent, last]) = self.rows_for(&o) else { return self.close_popup() };
+        let mut rows = recent;
         if !rows.is_empty() {
             rows.push(Item::Line);
         }
-        rows.push(Item::Row("\u{E8A7}", "Mở".into(), Action::Open(launch.clone())));
+        rows.push(Item::Row("\u{E8A7}", "Mở".into(), Action::Open(launch)));
+        rows.extend(others);
+        for more in [pins, last].into_iter().filter(|m| !m.is_empty()) {
+            rows.push(Item::Line);
+            rows.extend(more);
+        }
+        self.open_popup(Menu(rows), at);
+    }
+
+    /// What can be done with an app of the Start panel besides opening it: with the shell's help, pins, files it opened
+    /// lately, removing it. `None`: it is no app.
+    fn rows_for(&self, o: &Options) -> Option<[Vec<Item>; 4]> {
+        let (lists, launch) = (entries::lists(), &o.launch);
+        let e = lists.all.iter().find(|e| e.launch == *launch)?;
+        let recent = o.recent.iter().map(|(name, path)| {
+            let what = if o.exe.is_empty() { Action::Open(path.clone()) } else { Action::OpenWith(o.exe.clone(), format!("\"{path}\"")) };
+            Item::Row("\u{E8A5}", name.clone(), what)
+        }).collect();
         let (last, others): (Vec<_>, Vec<_>) = o.verbs.iter().partition(|v| v.0 == "uninstall");
         let row = |(verb, text): &(String, String)| verbs::label(verb, text).map(|(glyph, text)| Item::Row(glyph, text, Action::Verb(launch.clone(), verb.clone())));
-        rows.extend(others.into_iter().filter_map(row));
-        rows.push(Item::Line);
+        let mut rows = vec![];
         // Not known yet at the very first: then there is nothing to change either.
         if let Some(pins) = &lists.pins {
-            let place = pins.iter().position(|p| *p == launch);
+            let place = pins.iter().position(|p| p == launch);
             let (glyph, text) = if place.is_some() { ("\u{E77A}", "Bỏ ghim khỏi Start") } else { ("\u{E718}", "Ghim vào Start") };
             rows.push(Item::Row(glyph, text.into(), Action::ToggleStartPin(launch.clone())));
             if place.is_some_and(|i| i > 0) {
                 rows.push(Item::Row("\u{E74A}", "Chuyển lên đầu".into(), Action::StartPinFirst(launch.clone())));
             }
         }
-        let id = apps::pin_of(&e.name, &launch, &o.exe).id;
+        let id = apps::pin_of(&e.name, launch, &o.exe).id;
         let on_bar = self.apps.iter().any(|a| a.pinned && a.id.same(&id));
         let (glyph, text) = if on_bar { ("\u{E77A}", "Bỏ ghim khỏi thanh") } else { ("\u{E718}", "Ghim vào thanh") };
         rows.push(Item::Row(glyph, text.into(), Action::ToggleBarPin(e.name.clone(), launch.clone(), o.exe.clone())));
-        if !last.is_empty() {
-            rows.push(Item::Line);
-            rows.extend(last.into_iter().filter_map(row));
+        Some([others.into_iter().filter_map(row).collect(), rows, recent, last.into_iter().filter_map(row).collect()])
+    }
+
+    /// Tell the Start panel what can be done with what is chosen there.
+    fn offer(&mut self) {
+        if let Some(o) = self.offered.as_ref().filter(|_| self.panel.owner() == Some(START)) {
+            let file = || [vec![file_row(&o.launch)], vec![], vec![], vec![]];
+            let rows = self.rows_for(o).unwrap_or_else(file);
+            self.panel.offer(&o.launch, rows);
         }
-        self.open_popup(Menu(rows), at);
     }
 
     /// The menu of an app on the bar, with the files it has opened lately.
@@ -1394,6 +1418,10 @@ impl Bar {
             Action::Press(keys) => press(keys),
             Action::Open(target) => open(&target),
             Action::OpenWith(target, arguments) => open_with(&target, &arguments),
+            Action::DragFile(path) => {
+                drop::give(self.input, path);
+                unsafe { SetTimer(Some(self.input), TIMER_GIVE, 30, None) };
+            }
             Action::PowerMenu => {
                 if let Some(at) = self.panel.spot() {
                     self.open_popup(power_menu(), at);
@@ -1406,8 +1434,8 @@ impl Bar {
                 unsafe { SetTimer(Some(self.input), TIMER_VERBS, 700, None) };
             }
             Action::FileMenu(path) => {
-                let folder = Action::OpenWith("explorer.exe".into(), format!("/select,\"{path}\""));
-                let rows = vec![Item::Row("\u{E8A7}", "Mở".into(), Action::Open(path)), Item::Row("\u{E838}", "Mở vị trí tệp".into(), folder)];
+                let folder = file_row(&path);
+                let rows = vec![Item::Row("\u{E8A7}", "Mở".into(), Action::Open(path)), folder];
                 self.open_popup(Menu(rows), cursor());
             }
             Action::ToggleStartPin(launch) => self.pins_changed(entries::toggle_pin(&launch)),
@@ -1421,6 +1449,7 @@ impl Bar {
                 self.save_pins();
                 self.refresh();
                 self.layout();
+                self.offer();
             }
             Action::Verb(launch, verb) => verbs::run(launch, verb),
             Action::Lock => {
@@ -1469,6 +1498,7 @@ impl Bar {
             warn(format!("Không lưu được danh sách ghim: {e}"));
         }
         self.panel.refresh();
+        self.offer();
     }
 
     fn handle(&mut self, e: Event) {
@@ -1528,6 +1558,14 @@ impl Bar {
             }
             WM_DRAG => self.drag((e.w.0 > 0).then(|| (e.point(), e.w.0 == 2))),
             WM_TIMER if e.w.0 == TIMER_SPRING => self.spring(),
+            // Out of the panel: it would only cover the apps to drop into.
+            WM_TIMER if e.w.0 == TIMER_GIVE => {
+                if !unsafe { PtInRect(&self.panel.glass(), cursor()) }.as_bool() {
+                    self.close_panel();
+                    let _ = unsafe { KillTimer(Some(self.input), TIMER_GIVE) };
+                }
+            }
+            WM_GIVEN => drop(unsafe { KillTimer(Some(self.input), TIMER_GIVE) }),
             WM_TOASTS => self.show_toasts(),
             WM_TRAY => self.tray_changed(),
             WM_CONTROLS if self.panel.owner() == Some(CONTROL) => self.panel.refresh(),
@@ -1549,6 +1587,9 @@ impl Bar {
                     self.open_app_menu(o);
                 } else if self.asked_here.as_ref().is_some_and(|a| name_of(&a.0) == o.launch) {
                     self.open_bar_menu(o.recent);
+                } else {
+                    self.offered = Some(o);
+                    self.offer();
                 }
             }
             WM_TIMER if e.w.0 == TIMER_PEEK => {
@@ -1863,6 +1904,10 @@ fn app_menu(a: &App, recent: Vec<(String, String)>) -> Menu {
         rows.push(Item::Row("\u{E711}", text.into(), Action::CloseWindows(a.id.clone())));
     }
     Menu(rows)
+}
+
+fn file_row(path: &str) -> Item {
+    Item::Row("\u{E838}", "Mở vị trí tệp".into(), Action::OpenWith("explorer.exe".into(), format!("/select,\"{path}\"")))
 }
 
 fn power_menu() -> Menu {
