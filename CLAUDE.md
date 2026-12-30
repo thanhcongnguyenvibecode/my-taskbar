@@ -28,6 +28,7 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
+- Trang Wi-Fi (sau 1.5.1): PC không có Wi-Fi, mới thử bằng mạng giả trong test và ảnh vẽ. Trên laptop chưa thử gì: đọc danh sách, vào mạng đã lưu, mạng mới, sai mật khẩu, ngắt, quyền Vị trí.
 - Trang Chiếu và Chế độ nguồn trong trung tâm điều khiển (1.5.1): mới đọc trạng thái trên PC một màn hình, gói nguồn High performance; chưa đổi chế độ chiếu hay chế độ nguồn thật. **Đừng tự bấm Chiếu khi thử: màn hình có thể tắt.**
 - Thanh hiện ở mép dưới lúc toàn màn hình (1.5.0): đã thử với cửa sổ giả video (`edge.ps1`), người dùng đã thử YouTube thật, được. Game thật và màn hình phụ thì chưa.
 - Kéo tệp từ bảng Start (1.5.0): đã kéo thật vào cửa sổ thử, cả đi qua icon (`give.ps1`). Photoshop, Illustrator, CapCut thật thì chưa; hình đi theo con trỏ cũng chưa xem.
@@ -201,6 +202,9 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
   Màn hình rời trả lời qua cáp mất khoảng 60 ms, có cái lâu hơn: chỉ hỏi ở luồng riêng. Chiều cao bảng lấy từ lần đọc trước (`known`), đọc lại khi màn hình đổi.
 - Loa và trung tâm điều khiển là **một nút**, theo ý người dùng (30/12/2026): bấm thì mở, kéo ngang quá 6 dip hoặc lăn thì chỉnh âm lượng. Icon loa vẽ bằng `Ui::speaker`, không lấy từ font.
 - Chiếu (`system/project.rs`): `SetDisplayConfig` với `SDC_VALIDATE` cho biết chế độ nào dùng được mà không đổi gì; chế độ không dùng được thì mờ và không bấm được. Chế độ nguồn (`switches::power_mode`) chỉ có khi gói nguồn là Balanced.
+- Wi-Fi (`system/wifi.rs`): từ Windows 11 24H2 danh sách mạng cần quyền Vị trí (kể cả "cho ứng dụng trên máy tính"), và Windows có thể hỏi ở lần đầu; vì vậy chỉ gọi khi trang Wi-Fi mở, đừng gọi lúc khởi động.
+  Hồ sơ mạng với mật khẩu mới được ghi trước khi kết nối; không vào được thì xóa hoặc trả lại hồ sơ cũ, kể cả khi bảng đã đóng (`finish`). Mạng đã hiện thì giữ nguyên chỗ (`arrange`), để không bấm nhầm.
+  Mạng cần tài khoản hoặc chứng chỉ thì mở danh sách của Windows. Mật khẩu mặc định bị che, một phần vì `Fonts::done` giữ lại mọi chữ đã vẽ.
 - Chọn thiết bị phát (`switches::set_output`) dùng `IPolicyConfig`, giao diện Windows không công bố. Âm thanh vòm không có API: để ở trang của Windows.
 - Lệnh ẩn / hiện taskbar gốc phải là `ShowWindowAsync`: `ShowWindow` chờ Explorer, Explorer treo thì thanh treo theo.
 
@@ -225,7 +229,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 
 | `scripts\test\` | Kiểm tra gì |
 |---|---|
-| `cargo test pictures -- --ignored` | Vẽ trung tâm điều khiển, trang âm thanh và icon loa ra `target\test\*.png` (nền phẳng, không có kính), không đụng màn hình: chạy được cả khi người dùng đang dùng máy |
+| `cargo test pictures -- --ignored` | Vẽ trung tâm điều khiển, trang âm thanh, trang Wi-Fi (mạng giả) và icon loa ra `target\test\*.png` (nền phẳng, không có kính), không đụng màn hình: chạy được cả khi người dùng đang dùng máy |
 | `cargo test picture_of_a_search -- --ignored` | Vẽ bảng Start đang tìm ra `target\test\search*.png`, không đụng màn hình |
 | `cargo test moving_an_app -- --ignored` | Kéo icon, trả về bằng Esc, chấm đỏ: dựng thanh trong bộ nhớ, ảnh ở `target\test\bar-*.png`, không đụng màn hình và danh sách ghim |
 | `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |

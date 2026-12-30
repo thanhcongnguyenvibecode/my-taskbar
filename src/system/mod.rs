@@ -20,6 +20,7 @@ pub mod taskbar;
 pub mod toasts;
 pub mod tray;
 pub mod verbs;
+pub mod wifi;
 pub mod winkey;
 
 use std::path::Path;
@@ -38,6 +39,24 @@ pub fn press(keys: &[VIRTUAL_KEY]) {
     };
     let all: Vec<INPUT> = keys.iter().map(|k| key(k, false)).chain(keys.iter().rev().map(|k| key(k, true))).collect();
     unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
+}
+
+/// The text that was copied last.
+pub fn copied() -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::{DataExchange::*, Memory::*, Ole::CF_UNICODETEXT};
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| {
+            let h = HGLOBAL(h.0);
+            let p = GlobalLock(h) as *const u16;
+            let text = (!p.is_null()).then(|| std::slice::from_raw_parts(p, GlobalSize(h) / 2)).map(|t| String::from_utf16_lossy(t.split(|c| *c == 0).next().unwrap_or(&[])));
+            let _ = GlobalUnlock(h);
+            text
+        });
+        let _ = CloseClipboard();
+        text
+    }
 }
 
 /// Open a file, program or URI the way Explorer does, without waiting for it: on a struggling PC this can take long.
