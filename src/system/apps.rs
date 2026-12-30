@@ -65,6 +65,8 @@ pub struct App {
     pub windows: Vec<HWND>,
     pub icon: Icon,
     pub bounce: Option<std::time::Instant>,
+    /// How far it is still drawn from its place, px: it slides there after a change of order.
+    pub shift: f32,
 }
 
 pub fn is_app_window(h: HWND) -> bool {
@@ -237,7 +239,7 @@ pub fn pin_of(name: &str, launch: &str, exe: &str) -> App {
 }
 
 fn pin(name: String, id: Ident, launch: String) -> App {
-    App { id, name, launch, pinned: true, windows: vec![], icon: Icon::Unknown, bounce: None }
+    App { id, name, launch, pinned: true, windows: vec![], icon: Icon::Unknown, bounce: None, shift: 0.0 }
 }
 
 /// One pin per line: name, aumid, exe, launch, separated by tabs.

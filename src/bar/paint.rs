@@ -6,7 +6,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use super::Bar;
 use super::layout::*;
 use crate::panel::control::battery_glyph;
-use crate::render::ui::{Align, BLUE, Font, ORANGE, Ui, rect, text_width};
+use crate::render::ui::{Align, BLUE, Font, ORANGE, RED, Ui, rect, text_width};
 use crate::system::apps::Icon;
 use crate::system::controls::power;
 use crate::update;
@@ -36,7 +36,9 @@ impl Bar {
                         ui.fill(rect(cx + dx, base - half + dy, far - near, far - near), half * 0.12);
                     }
                 }
-                Kind::App(i) => self.paint_app(ui, i, cx, half, base),
+                // The one in the hand goes over all others.
+                Kind::App(i) if self.carried() == Some(i) => {}
+                Kind::App(i) => self.paint_app(ui, i, cx + self.apps.get(i).map_or(0.0, |a| a.shift), half, base),
                 Kind::Sep => {
                     ui.ink(0.22);
                     ui.fill(rect(cx - 0.5 * s, top + 11.0 * s, s, (BAR - 22.0) * s), 0.0);
@@ -75,6 +77,9 @@ impl Bar {
                 }
             }
         }
+        if let (Some(i), Some(c)) = (self.carried(), &self.carry) {
+            self.paint_app(ui, i, self.left + c.at, ICON * 0.56 * s, icon_base(s) - 1.0 * s);
+        }
         if let (Some((_, label)), Some(r)) = (&self.tip, self.tip_rect()) {
             ui.ink(0.95);
             ui.text(label, Font::Small, Align::Center, rect(r.left + 8.0 * s, r.top - 0.5 * s, r.right - r.left - 16.0 * s, r.bottom - r.top));
@@ -97,6 +102,15 @@ impl Bar {
                 ui.ink(0.25);
                 ui.fill(rect(x, y, side, side), half * 0.4);
             }
+        }
+        if self.unread.contains(&a.id) {
+            let r = side * 0.145;
+            let (dx, dy) = (x + side - r * 0.8, y + r * 0.8);
+            // The rim keeps it apart from an icon that is red itself.
+            ui.color([1.0; 3], 0.9);
+            ui.fill(rect(dx - r - 1.1 * s, dy - r - 1.1 * s, 2.0 * r + 2.2 * s, 2.0 * r + 2.2 * s), r + 1.1 * s);
+            ui.color(RED, 1.0);
+            ui.fill(rect(dx - r, dy - r, 2.0 * r, 2.0 * r), r);
         }
         if !a.windows.is_empty() {
             let active = a.windows.contains(&self.foreground);

@@ -28,6 +28,7 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
+- Kéo xếp icon, Win+1 đến 9, chấm đỏ (30/12/2026, chưa phát hành): đã thử phần kéo trong bộ nhớ (`moving_an_app`) và xác nhận thanh giữ được hai hotkey; chưa kéo bằng chuột thật, chưa bấm phím thật, chưa có thông báo thật.
 - Trang âm thanh (30/12/2026, chưa phát hành): đọc đúng thiết bị và ứng dụng; mới "chọn lại" đúng thiết bị đang dùng, chưa đổi sang thiết bị khác, chưa kéo âm lượng từng ứng dụng.
 - Độ sáng màn hình rời và kéo / lăn âm lượng: người dùng đã thử trên PC, đều được. Laptop với màn hình rời (Second screen only, mở rộng, nhân đôi), HDR và nút loa kèm pin thì chưa.
 - RAM từ 1.4.0 trên laptop thật (150 %, hai card).
@@ -177,6 +178,9 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Icon cho bảng Start xin đúng cỡ, không `BIGGERSIZEOK`: gần 200 icon cỡ 256 px sẽ vượt giới hạn RAM.
 - Phím Win: `system/winkey.rs` nuốt lần nhả phím, gửi Win + phím ảo 0xE8 (đã đăng ký hotkey) rồi mới nhả. Nhờ vậy Start gốc không mở và thanh được quyền
   lấy tiêu điểm; chỉ `PostMessage` thì `SetForegroundWindow` bị từ chối. Khi cửa sổ chạy quyền quản trị ở trước, hook không nhận phím và Start gốc mở.
+- Win+số: hook nuốt phím, xếp số vào `NUMBERS` rồi gửi phím ảo 0x97 đã đăng ký hotkey, cùng lý do như phím Win (quyền lấy tiêu điểm). Win+Ctrl / Alt+số vẫn của Windows. Cửa sổ quyền quản trị ở trước thì Windows nhận, theo thứ tự của taskbar gốc.
+- Bấm giữ trên thanh dùng `SetCapture`, nên lúc thả phải tự xem con trỏ còn ở trên thanh không (`let_go`) mới coi là bấm. Esc khi đang kéo đi qua hook (`watch_escape`), vì thanh không bao giờ có tiêu điểm.
+- Chấm đỏ chỉ biết những thông báo thanh nhìn thấy: Không làm phiền và lúc toàn màn hình thì không có. Thông báo Windows chỉ cho tên ứng dụng; `owner` trong `toasts.rs` tìm ra exe qua Start.
 - Trong lúc kéo, Windows có thể không cho đổi tiêu điểm; `raise` khi đó đưa cửa sổ lên trên bằng topmost rồi bỏ topmost.
 
 - Độ sáng (`system/brightness.rs`): chỉ những màn hình đang sáng theo `QueryDisplayConfig`. Driver `\\.\LCD` có thể vẫn trả lời khi màn laptop đang tắt, nên không được hỏi nó trước.
@@ -207,6 +211,7 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `scripts\test\` | Kiểm tra gì |
 |---|---|
 | `cargo test pictures -- --ignored` | Vẽ trung tâm điều khiển, trang âm thanh và icon loa ra `target\test\*.png` (nền phẳng, không có kính), không đụng màn hình: chạy được cả khi người dùng đang dùng máy |
+| `cargo test moving_an_app -- --ignored` | Kéo icon, trả về bằng Esc, chấm đỏ: dựng thanh trong bộ nhớ, ảnh ở `target\test\bar-*.png`, không đụng màn hình và danh sách ghim |
 | `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |
 | `start.ps1` | Chụp bảng Start: ghim, cuộn, tìm, menu chuột phải, menu nguồn. Chỉ chạy khi máy rảnh: mất tiêu điểm là bảng đóng |
 | `find.ps1` | Chụp bảng Start khi tìm tệp, thư mục, chương trình ngoài Start Menu, và RAM. `-Scale 1.5` như laptop, `-Exe` để so với bản khác. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |

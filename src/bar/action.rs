@@ -13,6 +13,8 @@ pub enum Action {
     CloseWindows(Ident),
     CloseWindow(HWND),
     Raise(HWND),
+    /// The user has dealt with a notification of this app.
+    Seen(Ident),
     /// Minimize everything, or bring it back.
     ShowDesktop,
     TaskManager,

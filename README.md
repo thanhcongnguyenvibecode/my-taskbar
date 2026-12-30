@@ -13,6 +13,9 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
 - **Nút Start** hoặc phím Win mở bảng Start bằng kính: ghim, gần đây, ứng dụng theo nhóm, nguồn. Gõ để tìm ứng dụng, tệp, thư mục và cả chương trình chỉ giải nén, không cài đặt (không cần dấu, các từ theo thứ tự nào cũng được; tệp chỉ có ở những nơi Windows lập chỉ mục; ảnh, video, PDF, PSD, AI hiện bằng hình thu nhỏ; `Ctrl+A` chọn hết chữ đã gõ), mũi tên và Enter để chọn, chuột phải vào ứng dụng: các lệnh như trong Start của Windows (tệp gần đây, quyền quản trị, vị trí tệp, ghim, gỡ cài đặt). Chuột phải vào nút: menu Win+X. Phím Win cũng mở bảng này; `Ctrl+Esc` mở Start của Windows.
 - **Rê chuột vào icon** của ứng dụng đang mở để xem trước các cửa sổ của nó, hình sống. Bấm vào hình để mở cửa sổ đó, bấm dấu X để đóng. Ứng dụng có nhiều cửa sổ thì bấm vào icon là hiện ngay, không phải chờ.
 - **Icon ứng dụng:** chuột trái mở / chuyển / thu nhỏ, chuột giữa mở cửa sổ mới, chuột phải: tệp gần đây, ghim, đóng, chọn cửa sổ.
+- **Xếp lại icon:** giữ và kéo sang chỗ khác, `Esc` để trả về chỗ cũ. Thứ tự các ứng dụng đã ghim được lưu.
+- **Win+1 đến Win+9:** mở ứng dụng theo thứ tự trên thanh, hoặc chuyển tới cửa sổ của nó (nhiều cửa sổ thì lần lượt từng cái). Thêm `Shift` để mở cửa sổ mới.
+- **Chấm đỏ** trên icon: ứng dụng có thông báo bạn chưa xem. Mất khi mở ứng dụng, hoặc bấm vào thông báo (kể cả dấu X).
 - **Nhiều màn hình:** mỗi màn hình có taskbar Windows thì có một thanh với Start, ứng dụng và đồng hồ. Bật / tắt trong Cài đặt Windows > Cá nhân hóa > Thanh tác vụ > Hiện thanh tác vụ trên mọi màn hình.
 - **Kéo tệp vào icon:** thả ngay để mở bằng ứng dụng đó, hoặc dừng nửa giây để cửa sổ của nó nổi lên rồi thả vào trong.
 - **Thông báo** của Windows và của Zalo hiện theo kiểu kính; bấm vào vẫn mở đúng nội dung như thông báo gốc. App tự vẽ thông báo khác: thêm vào `SELF_DRAWN` trong `src/system/toasts.rs`.

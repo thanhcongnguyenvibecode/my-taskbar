@@ -106,6 +106,7 @@ impl Bars {
                 return self.screens();
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE if main => self.screens_soon(),
+            WM_SWEEP if e.w.0 == VK_ESCAPE.0 as usize => return self.all.iter_mut().for_each(|b| b.put_down(false)),
             WM_SWEEP => return self.sweep(VIRTUAL_KEY(e.w.0 as u16)),
             WM_PRESSED => {
                 let h = HWND(e.w.0 as _);
@@ -113,10 +114,17 @@ impl Bars {
             }
             WM_HOTKEY if e.w.0 == winkey::HOTKEY as usize => {
                 // Start opens on the screen in use.
-                let mon = unsafe { MonitorFromPoint(cursor(), MONITOR_DEFAULTTONEAREST) };
-                let i = self.all.iter().position(|b| b.mon == mon && b.visible).unwrap_or(0);
+                let i = self.in_use();
                 self.others(i).for_each(Bar::close_panel);
                 return self.all[i].toggle_start();
+            }
+            WM_HOTKEY if winkey::NUMBER_HOTKEYS.contains(&(e.w.0 as i32)) => {
+                let i = self.in_use();
+                if let Some((n, new)) = winkey::number() {
+                    self.all.iter_mut().for_each(Bar::close_panel);
+                    self.all[i].open_nth(n, new);
+                }
+                return self.settle();
             }
             // The bars never take the focus, so a panel elsewhere does not notice.
             WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP if e.hwnd == self.all[i].input => self.others(i).for_each(Bar::close_panel),
@@ -127,6 +135,12 @@ impl Bars {
             self.all.iter().for_each(Bar::look_again);
         }
         self.settle();
+    }
+
+    /// The bar on the screen with the mouse.
+    fn in_use(&self) -> usize {
+        let mon = unsafe { MonitorFromPoint(cursor(), MONITOR_DEFAULTTONEAREST) };
+        self.all.iter().position(|b| b.mon == mon && b.visible).unwrap_or(0)
     }
 
     fn others(&mut self, i: usize) -> impl Iterator<Item = &mut Bar> {
@@ -152,6 +166,8 @@ impl Bars {
                         }
                     }
                     Cross::Desktop => self.sweep(VK_D),
+                    Cross::Told(id) => self.all.iter_mut().for_each(|b| b.told(&id)),
+                    Cross::Seen(id) => self.all.iter_mut().for_each(|b| b.seen_by_user(&id)),
                     Cross::Pins => self.others(i).for_each(Bar::reload_pins),
                     Cross::Layout => self.others(i).for_each(Bar::layout),
                 }

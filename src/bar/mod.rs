@@ -101,6 +101,9 @@ enum Cross {
     /// A window's picture is almost back in its place, in this layer of pictures.
     Back(HWND, HWND),
     Desktop,
+    /// An app has a notification / the user has seen to it.
+    Told(Ident),
+    Seen(Ident),
     /// The pins were changed.
     Pins,
     /// The taskbar of Windows came or went.
@@ -113,6 +116,20 @@ struct Held {
     from: i32,
     level: f32,
     moved: bool,
+}
+
+/// An app's icon with the left button down on it: a click, until it moves far enough to be put elsewhere.
+struct Carry {
+    id: Ident,
+    /// Where on the screen it began.
+    from: POINT,
+    moved: bool,
+    /// How far from the middle of the icon the mouse has it.
+    grip: f32,
+    /// The middle of the icon now, from the pill's left edge.
+    at: f32,
+    /// The order until then.
+    before: Vec<Ident>,
 }
 
 pub struct Bar {
@@ -173,6 +190,13 @@ pub struct Bar {
     speaker: Option<Speaker>,
     /// That button is held down.
     held: Option<Held>,
+    carry: Option<Carry>,
+    /// What was held is back in its place, but the button is still down: letting it go is no click.
+    spent: bool,
+    /// Apps with a notification since they were last in front.
+    unread: Vec<Ident>,
+    /// The notifications shown last, by app, title and text.
+    told: Vec<(String, String, String)>,
     /// Wheel movement short of a notch: touchpads send many small ones.
     turn: i32,
     foreground: HWND,
@@ -274,6 +298,10 @@ impl Bar {
                 drag: None,
                 speaker: None,
                 held: None,
+                carry: None,
+                spent: false,
+                unread: vec![],
+                told: vec![],
                 turn: 0,
                 foreground: HWND::default(),
                 base: vec![],
@@ -349,13 +377,13 @@ impl Bar {
     }
 
     fn animating(&self) -> bool {
-        self.visible && (self.flights.active() || self.strip.turning() || self.amount != self.wave() || self.heat != self.hot.is_some() as u8 as f32 || self.apps.iter().any(|a| a.bounce.is_some()))
+        self.visible && (self.flights.active() || self.strip.turning() || self.amount != self.wave() || self.heat != self.hot.is_some() as u8 as f32 || self.apps.iter().any(|a| a.bounce.is_some() || a.shift != 0.0))
     }
 
     /// Icons rise only while the mouse is among them: over the small buttons they would crowd what is being aimed at.
     fn wave(&self) -> f32 {
         let end = self.shown.iter().find(|s| s.kind == Kind::Sep).map_or(0.0, |s| s.x);
-        (self.hover && self.mouse.0 - self.left < end) as u8 as f32
+        (self.hover && self.carried().is_none() && self.mouse.0 - self.left < end) as u8 as f32
     }
 
     fn slots(&self, s: f32) -> (Vec<Slot>, f32) {
@@ -552,11 +580,17 @@ impl Bar {
             screenshot::show();
         }
         self.flashing.remove(&(fg.0 as isize));
+        let front = self.apps.iter().find(|a| a.windows.contains(&fg)).map(|a| a.id.clone());
+        self.unread.retain(|id| Some(id) != front.as_ref());
+        if self.carry.as_ref().is_some_and(|c| !self.apps.iter().any(|a| a.id == c.id)) {
+            self.put_down(false);
+        }
         // With the focus on another screen, what is in front on this one counts.
         let here = fg.is_invalid() || unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) } == self.mon;
         let visible = !if here { Some(fg) } else { apps::front_on(self.mon) }.is_some_and(|h| self.fullscreen(h));
         if visible != self.visible {
             self.visible = visible;
+            self.put_down(false);
             self.close_panel();
             self.close_preview();
             self.banner.close();
@@ -614,10 +648,15 @@ impl Bar {
         self.dirty = true;
     }
 
-    fn mouse_move(&mut self, e: &Event) {
+    fn on_screen(&self, e: &Event) -> POINT {
         let mut p = e.point();
+        let _ = unsafe { ClientToScreen(self.input, &mut p) };
+        p
+    }
+
+    fn mouse_move(&mut self, e: &Event) {
+        let p = self.on_screen(e);
         unsafe {
-            let _ = ClientToScreen(self.input, &mut p);
             let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.input, dwHoverTime: 0 });
         }
         self.point(p);
@@ -642,12 +681,103 @@ impl Bar {
         }
     }
 
-    /// Returns whether it was about the volume.
+    /// The left button is down on something that can be moved.
+    fn pressed(&self) -> bool {
+        self.held.is_some() || self.carry.is_some()
+    }
+
+    /// The left button went down on app `i`.
+    fn pick_up(&mut self, i: usize, from: POINT) {
+        let Some(a) = self.apps.get(i) else { return };
+        self.carry = Some(Carry { id: a.id.clone(), from, moved: false, grip: 0.0, at: 0.0, before: self.apps.iter().map(|a| a.id.clone()).collect() });
+        unsafe { SetCapture(self.input) };
+    }
+
+    /// The app that is being moved.
+    fn carried(&self) -> Option<usize> {
+        let c = self.carry.as_ref().filter(|c| c.moved)?;
+        self.apps.iter().position(|a| a.id == c.id)
+    }
+
+    /// The mouse moved with an app in its hand. Returns `false` while that is still a click.
+    fn move_app(&mut self, p: POINT) -> bool {
+        let s = self.s;
+        let x = (p.x - self.win.left) as f32 - self.left;
+        let Some(c) = &mut self.carry else { return false };
+        if !c.moved {
+            if ((p.x - c.from.x) as f32).hypot((p.y - c.from.y) as f32) < 6.0 * s {
+                return false;
+            }
+            c.moved = true;
+            // Where it is drawn now: icons under the mouse are larger and not in their place.
+            let now = self.apps.iter().position(|a| a.id == c.id).and_then(|i| self.shown.iter().find(|s| s.kind == Kind::App(i)));
+            let from = (c.from.x - self.win.left) as f32 - self.left;
+            c.grip = now.map_or(0.0, |s| from - s.x - s.w / 2.0).clamp(-CELL / 2.0 * s, CELL / 2.0 * s);
+            winkey::watch_escape(true);
+            self.close_panel();
+            self.close_preview();
+            (self.tip, self.hot) = (None, None);
+        }
+        let Some(c) = &mut self.carry else { return false };
+        let Some((at, to)) = place_of(&self.base, x - c.grip) else { return true };
+        c.at = at;
+        (self.mouse, self.dirty) = ((x + self.left, self.mouse.1), true);
+        if let Some(now) = self.carried().filter(|now| *now != to) {
+            self.reorder(|apps| {
+                let a = apps.remove(now);
+                apps.insert(to, a);
+            });
+        }
+        true
+    }
+
+    /// Change the order of the apps; they slide to their new places.
+    fn reorder(&mut self, how: impl FnOnce(&mut Vec<App>)) {
+        let was: Vec<Ident> = self.apps.iter().map(|a| a.id.clone()).collect();
+        how(&mut self.apps);
+        for (i, a) in self.apps.iter_mut().enumerate() {
+            if let Some(old) = was.iter().position(|id| *id == a.id) {
+                a.shift += (old as f32 - i as f32) * CELL * self.s;
+            }
+        }
+        (self.last, self.dirty) = (Instant::now(), true);
+    }
+
+    /// Let go of the app that is being moved. `stay`: where it is now, not where it came from.
+    fn put_down(&mut self, stay: bool) {
+        let now = self.carried();
+        let Some(c) = self.carry.take() else { return };
+        winkey::watch_escape(false);
+        let _ = unsafe { ReleaseCapture() };
+        if !c.moved {
+            return;
+        }
+        if !stay {
+            self.spent = true;
+            self.reorder(|apps| apps.sort_by_key(|a| c.before.iter().position(|id| *id == a.id).unwrap_or(usize::MAX)));
+        }
+        // It slides the rest of the way.
+        if let Some(i) = self.apps.iter().position(|a| a.id == c.id)
+            && let Some(slot) = self.base.iter().find(|s| s.kind == Kind::App(i))
+            && now.is_some()
+        {
+            self.apps[i].shift = c.at - slot.x - slot.w / 2.0;
+        }
+        let pins = |all: &mut dyn Iterator<Item = &Ident>| all.filter(|id| self.apps.iter().any(|a| a.pinned && a.id == **id)).cloned().collect::<Vec<_>>();
+        if pins(&mut c.before.iter()) != pins(&mut self.apps.iter().map(|a| &a.id)) {
+            self.save_pins();
+        }
+        (self.last, self.dirty) = (Instant::now(), true);
+    }
+
+    /// The left button was let go. Returns whether that was a click.
     fn let_go(&mut self) -> bool {
-        let moved = self.held.take().is_some_and(|h| h.moved);
+        let moved = self.held.take().is_some_and(|h| h.moved) || self.carried().is_some();
+        self.put_down(true);
         let _ = unsafe { ReleaseCapture() };
         let p = cursor();
-        if unsafe { WindowFromPoint(p) } == self.input {
+        let inside = unsafe { WindowFromPoint(p) } == self.input;
+        if inside {
             if moved {
                 self.point(p);
             }
@@ -655,7 +785,7 @@ impl Bar {
         } else {
             self.set_hover(false);
         }
-        moved
+        inside && !moved
     }
 
     /// The volume changed: with the mouse on its button, say how loud it is.
@@ -1022,6 +1152,13 @@ impl Bar {
             return;
         }
         let all = toasts::current();
+        let now: Vec<_> = all.iter().map(|t| (t.app.clone(), t.title.clone(), t.body.clone())).collect();
+        for (t, _) in all.iter().zip(&now).filter(|n| !self.told.contains(n.1)) {
+            // Without an entry in Start there is only the name.
+            let id = if t.id == Ident::default() { self.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&t.app)).map(|a| a.id.clone()) } else { Some(t.id.clone()) };
+            self.out.extend(id.map(Cross::Told));
+        }
+        self.told = now;
         let Some(gpu) = self.gpu.as_ref().filter(|_| self.visible) else { return };
         if all.is_empty() {
             self.banner.close();
@@ -1145,6 +1282,36 @@ impl Bar {
         }
     }
 
+    /// Windows+a number: open the app, or go to its window, or on to its next one.
+    fn open_nth(&mut self, n: usize, new: bool) {
+        let Some(a) = self.apps.get(n) else { return };
+        match (a.windows.as_slice(), new) {
+            ([], _) | (_, true) => self.launch(n),
+            ([_], _) => self.activate(n),
+            // The one behind all others comes next, so that every one has its turn.
+            ([first, .., last], _) => self.out.push(Cross::Bring(if a.windows.contains(&self.foreground) { *last } else { *first })),
+        }
+        self.close_preview();
+        self.dirty = true;
+    }
+
+    /// The app `id` has a notification.
+    fn told(&mut self, id: &Ident) {
+        let front = unsafe { GetForegroundWindow() };
+        if let Some(a) = self.apps.iter().find(|a| a.id.same(id))
+            && !a.windows.contains(&front)
+            && !self.unread.contains(&a.id)
+        {
+            self.unread.push(a.id.clone());
+            self.dirty = true;
+        }
+    }
+
+    fn seen_by_user(&mut self, id: &Ident) {
+        self.unread.retain(|u| !u.same(id));
+        self.dirty = true;
+    }
+
     /// `h` is about to be minimized.
     fn fly_down(&mut self, h: HWND) {
         if let Some(gpu) = self.gpu.as_ref().filter(|_| self.visible) {
@@ -1210,6 +1377,7 @@ impl Bar {
             }
             Action::CloseWindow(h) => drop(unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) }),
             Action::Raise(h) => self.out.push(Cross::Bring(h)),
+            Action::Seen(id) => self.out.push(Cross::Seen(id)),
             Action::ShowDesktop => self.out.push(Cross::Desktop),
             Action::TaskManager => open("taskmgr.exe"),
             Action::ToggleWindowsTaskbar => {
@@ -1317,12 +1485,18 @@ impl Bar {
             if e.msg == WM_TIMER {
                 return self.reveal_panel(true);
             }
-            self.banner.handle(&e); // its clicks go to the original notification
+            // Its clicks go to the original notification.
+            if let Some(a) = self.banner.handle(&e) {
+                self.act(a);
+            }
             return;
         }
         // These come to every window: once is enough.
         if e.hwnd != self.input {
             return;
+        }
+        if matches!(e.msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
+            self.spent = false;
         }
         match e.msg {
             WM_BACKDROP => {
@@ -1393,19 +1567,24 @@ impl Bar {
                 }
             }
             WM_UPDATE => (self.dirty, self.panel.dirty) = (true, true),
+            WM_LBUTTONUP if std::mem::take(&mut self.spent) => {}
             WM_SPEAKER => self.tell_volume(),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if self.hit() == Some(Kind::Status) => self.hold_volume(),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if let Some(Kind::App(i)) = self.hit() => self.pick_up(i, self.on_screen(&e)),
             WM_LBUTTONDBLCLK => self.double = true,
             // Let go where nobody could tell us, as under a question for administrator rights.
-            WM_MOUSEMOVE if self.held.is_some() && e.w.0 & MK_LBUTTON.0 as usize == 0 => drop(self.let_go()),
-            WM_MOUSEMOVE if self.held.is_some() => {
-                let mut p = e.point();
-                let _ = unsafe { ClientToScreen(self.input, &mut p) };
-                self.drag_volume(p.x);
+            WM_MOUSEMOVE if self.pressed() && e.w.0 & MK_LBUTTON.0 as usize == 0 => drop(self.let_go()),
+            WM_MOUSEMOVE if self.held.is_some() => self.drag_volume(self.on_screen(&e).x),
+            WM_MOUSEMOVE if self.carry.is_some() => {
+                if !self.move_app(self.on_screen(&e)) {
+                    self.mouse_move(&e);
+                }
             }
-            WM_MOUSELEAVE if self.held.is_some() => {}
-            WM_LBUTTONUP if self.held.is_some() => {
-                if !self.let_go() {
+            WM_MOUSELEAVE if self.pressed() => {}
+            // Not in the middle of something.
+            WM_RBUTTONUP | WM_MBUTTONUP if self.carried().is_some() => {}
+            WM_LBUTTONUP if self.pressed() => {
+                if self.let_go() {
                     self.click(e.msg);
                 }
             }
@@ -1600,6 +1779,7 @@ impl Bar {
         self.heat = ease(self.heat, self.hot.is_some() as u8 as f32, dt, 0.05);
         for a in &mut self.apps {
             a.bounce = a.bounce.filter(|b| b.elapsed().as_secs_f32() < 2.5);
+            a.shift = ease(a.shift, 0.0, dt, 0.06);
         }
 
         let s = self.s;
@@ -1737,4 +1917,68 @@ fn arm_minute(h: HWND) {
     let t = unsafe { GetLocalTime() };
     let ms = 60_000 - t.wSecond as u32 * 1000 - t.wMilliseconds as u32 + 20;
     unsafe { SetTimer(Some(h), TIMER_MINUTE, ms, None) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::ui::picture;
+
+    /// A bar in memory: an app is moved, put down and brought back. Pictures in target\test, nothing on the screen, and
+    /// no pins, so that none are saved. `cargo test moving_an_app -- --ignored`
+    #[test]
+    #[ignore]
+    fn moving_an_app() {
+        unsafe { windows::Win32::System::Ole::OleInitialize(None) }.unwrap();
+        window::register().unwrap();
+        let mut b = Bar::new(true, None).unwrap();
+        b.apps = ["notepad", "mspaint", "cmd", "taskmgr", "charmap", "control"].map(|n| {
+            let exe = format!(r"C:\Windows\System32\{n}.exe");
+            App { pinned: false, ..apps::pin_of(n, &exe, &exe) }
+        }).into();
+        (b.s, b.left, b.mouse) = (2.0, SIDE * 2.0, (0.0, 100.0));
+        (b.base, b.width) = b.slots(2.0);
+        b.shown = b.base.clone();
+        b.fonts = Fonts::new(&b.dw, 2.0).ok();
+        b.apps[1].windows = vec![b.view];
+        b.told(&b.apps[1].id.clone());
+        b.told(&b.apps[4].id.clone());
+        let ids = |b: &Bar| b.apps.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+        let was = ids(&b);
+        let shot = |b: &mut Bar, name: &str| {
+            let fonts = b.fonts.take().unwrap();
+            let size = (b.width + 4.0 * SIDE, (ABOVE + BAR + MARGIN) * 2.0);
+            let wic = b.wic.clone();
+            picture(&format!("target/test/{name}.png"), size, 1.0, false, |ui| {
+                for a in &mut b.apps {
+                    a.icon = Icon::Known(apps::shell_icon(ui.c, &wic, &a.launch, 96));
+                }
+                b.paint(&Ui { c: ui.c, brush: ui.brush, fonts: &fonts, light: false, hover: None, hits: vec![] });
+            });
+            b.fonts = Some(fonts);
+        };
+        shot(&mut b, "bar-rest");
+        let middle = |b: &Bar, i: usize| (b.left + b.base[i + 1].x + b.base[i + 1].w / 2.0) as i32;
+        let start = POINT { x: middle(&b, 0) + 6, y: 150 };
+        b.pick_up(0, start);
+        assert!(!b.move_app(POINT { x: start.x + 5, ..start }), "still a click");
+        assert!(b.move_app(POINT { x: middle(&b, 3) + 25, ..start }));
+        assert_eq!(b.carried(), Some(3));
+        assert_eq!((b.apps[0].shift, b.apps[2].shift, b.apps[4].shift), (CELL * 2.0, CELL * 2.0, 0.0), "drawn where they were, about to slide");
+        b.apps.iter_mut().for_each(|a| a.shift *= 0.3);
+        shot(&mut b, "bar-moving");
+        b.put_down(true);
+        assert_eq!(ids(&b), [&was[1..4], &was[..1], &was[4..]].concat());
+        assert!(b.apps[3].shift.abs() < CELL * 2.0 && b.apps[3].shift != 0.0 && !b.spent);
+        // And one brought back with Esc.
+        b.apps.iter_mut().for_each(|a| a.shift = 0.0);
+        let now = ids(&b);
+        b.pick_up(4, POINT { x: middle(&b, 4), y: 150 });
+        assert!(b.move_app(POINT { x: -900, y: 150 }));
+        assert_eq!(b.carried(), Some(0));
+        b.put_down(false);
+        assert!(ids(&b) == now && b.spent && b.carry.is_none());
+        b.seen_by_user(&was[1]);
+        assert_eq!(b.unread, [was[4].clone()]);
+    }
 }

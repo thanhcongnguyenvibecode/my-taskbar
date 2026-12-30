@@ -68,6 +68,14 @@ pub fn slots(apps: usize, chevron: bool, tray: usize, status: Option<f32>, s: f3
     (out, x + PAD * s)
 }
 
+/// An app held with its middle at `x`: where it may be, as far as there are apps, and whose place that is.
+pub fn place_of(base: &[Slot], x: f32) -> Option<(f32, usize)> {
+    let apps = || base.iter().filter(|s| matches!(s.kind, Kind::App(_)));
+    let (first, last) = (apps().next()?, apps().last()?);
+    let x = x.clamp(first.x + first.w / 2.0, last.x + last.w / 2.0);
+    Some((x, apps().position(|s| x < s.x + s.w)?))
+}
+
 /// Dock magnification: icons near `cursor` widen while the point under the cursor stays put.
 /// Returns the new slots, relative to the resting pill's left edge, and the new left and right edges.
 pub fn magnify(base: &[Slot], width: f32, cursor: f32, amount: f32, s: f32) -> (Vec<Slot>, f32, f32) {
@@ -120,6 +128,17 @@ mod tests {
             let now = out.iter().find(|b| b.kind == Kind::Chevron).unwrap();
             assert!((now.x - chevron.x).abs() < 0.01 && now.w == chevron.w);
         }
+    }
+
+    #[test]
+    fn a_held_app_stays_among_the_apps() {
+        let (base, width) = slots(4, true, 1, None, 1.0);
+        let middle = |i: usize| base[i + 1].x + CELL / 2.0;
+        assert_eq!(place_of(&base, -500.0), Some((middle(0), 0)));
+        assert_eq!(place_of(&base, width + 500.0), Some((middle(3), 3)));
+        assert_eq!(place_of(&base, middle(1) + CELL * 0.4).unwrap().1, 1);
+        assert_eq!(place_of(&base, middle(1) + CELL * 0.6).unwrap().1, 2);
+        assert_eq!(place_of(&slots(0, false, 0, None, 1.0).0, 10.0), None);
     }
 
     #[test]

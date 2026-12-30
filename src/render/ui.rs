@@ -109,6 +109,7 @@ pub fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
 
 pub const BLUE: [f32; 3] = [0.04, 0.48, 1.0];
 pub const ORANGE: [f32; 3] = [1.0, 0.58, 0.0];
+pub const RED: [f32; 3] = [1.0, 0.23, 0.19];
 pub const GREEN: [f32; 3] = [0.20, 0.78, 0.35];
 
 pub struct Ui<'a> {

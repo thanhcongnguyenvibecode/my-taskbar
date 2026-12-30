@@ -141,7 +141,8 @@ impl Shell {
     }
 }
 
-fn target(launch: &str) -> Option<String> {
+/// The program behind an app of the Start menu, if it is not from the Store.
+pub fn target(launch: &str) -> Option<String> {
     unsafe {
         let p = shell_item::<IShellItem2>(launch).ok()?.GetString(&PKEY_Link_TargetParsingPath).ok()?;
         let path = p.to_string().ok();
