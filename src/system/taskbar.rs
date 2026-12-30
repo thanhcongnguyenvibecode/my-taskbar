@@ -30,8 +30,9 @@ pub fn hidden() -> bool {
     HIDE.load(SeqCst)
 }
 
+/// Without waiting for Explorer: if it hangs, the bar must not hang with it.
 fn show(h: HWND, on: bool) {
-    let _ = unsafe { ShowWindow(h, if on { SW_SHOWNA } else { SW_HIDE }) };
+    let _ = unsafe { ShowWindowAsync(h, if on { SW_SHOWNA } else { SW_HIDE }) };
 }
 
 pub fn set_hidden(hide: bool) {

@@ -28,6 +28,8 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
+- Nút loa và độ sáng màn hình rời (30/12/2026, chưa phát hành): đã đọc và ghi lại đúng giá trị cũ trên Dell P2723D, chưa kéo thử trên thanh thật.
+  Laptop với màn hình rời (Second screen only, mở rộng, nhân đôi) và HDR thì chưa thử.
 - RAM từ 1.4.0 trên laptop thật (150 %, hai card).
 - Bấm icon của app nhiều cửa sổ thì hiện bảng xem trước (1.3.9): chưa thử tự động trên thanh thật.
 - Xem trước cửa sổ: hơn 8 cửa sổ; cửa sổ chạy quyền quản trị. Người dùng thấy lần hiện đầu hơi chậm, nhưng chấp nhận (24/12/2026).
@@ -69,6 +71,7 @@ gọi `Bars::handle`, rồi `Bars::frame` nếu có gì cần vẽ. Không có g
 | `WM_SWEEP` (+12) | `system/winkey.rs` | Vừa nhấn Win+D / M / Down, phím đang bị giữ lại |
 | `WM_SCREENS` (+13) | `system/taskbar.rs` | Explorer vừa hiện taskbar trên một màn hình phụ |
 | `WM_FOUND` (+14) | `system/find.rs` | Có kết quả tìm tệp, hoặc icon của chúng (luồng chỉ sống khi bảng Start mở) |
+| `WM_SPEAKER` (+15) | `system/speaker.rs` | Âm lượng hoặc thiết bị âm thanh đổi (luồng sống suốt, chỉ thức khi Windows báo) |
 | `WM_VERBS` (+11) | `system/verbs.rs` | Shell đã trả lời chuột phải trên một ứng dụng của bảng Start có những lệnh gì |
 
 Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (Start / lịch / điều khiển / icon ẩn / menu,
@@ -175,6 +178,11 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Phím Win: `system/winkey.rs` nuốt lần nhả phím, gửi Win + phím ảo 0xE8 (đã đăng ký hotkey) rồi mới nhả. Nhờ vậy Start gốc không mở và thanh được quyền
   lấy tiêu điểm; chỉ `PostMessage` thì `SetForegroundWindow` bị từ chối. Khi cửa sổ chạy quyền quản trị ở trước, hook không nhận phím và Start gốc mở.
 - Trong lúc kéo, Windows có thể không cho đổi tiêu điểm; `raise` khi đó đưa cửa sổ lên trên bằng topmost rồi bỏ topmost.
+
+- Độ sáng (`system/brightness.rs`): chỉ những màn hình đang sáng theo `QueryDisplayConfig`. Driver `\\.\LCD` có thể vẫn trả lời khi màn laptop đang tắt, nên không được hỏi nó trước.
+  Màn hình rời trả lời qua cáp mất khoảng 60 ms, có cái lâu hơn: chỉ hỏi ở luồng riêng. Chiều cao bảng lấy từ lần đọc trước (`known`), đọc lại khi màn hình đổi.
+- Nút loa bấm trái không làm gì, theo ý người dùng (30/12/2026): trung tâm điều khiển đã có nút riêng.
+- Lệnh ẩn / hiện taskbar gốc phải là `ShowWindowAsync`: `ShowWindow` chờ Explorer, Explorer treo thì thanh treo theo.
 
 **Khi làm việc trong phiên trợ lý**
 - Ghi vào HKCU hoặc AppData từ shell của phiên có thể chỉ vào **bản sao riêng của ứng dụng Claude**. Cần registry thật thì dùng tab Terminal của người dùng.

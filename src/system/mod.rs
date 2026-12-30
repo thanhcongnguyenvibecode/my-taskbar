@@ -2,6 +2,7 @@
 
 pub mod apps;
 pub mod autostart;
+pub mod brightness;
 pub mod controls;
 pub mod drop;
 pub mod find;
@@ -10,6 +11,7 @@ pub mod icons;
 pub mod index;
 pub mod print;
 pub mod screenshot;
+pub mod speaker;
 pub mod start;
 pub mod switches;
 pub mod taskbar;

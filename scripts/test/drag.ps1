@@ -16,7 +16,7 @@ function Glide($x,$y,$ms){$p=[Windows.Forms.Cursor]::Position;$n=[int]($ms/15);1
 function Button($f){[U.Q]::mouse_event($f,0,0,0,[IntPtr]::Zero)}
 $was=[Windows.Forms.Cursor]::Position; $r=Rect; $iy=$r.t+33
 try{
- $ix=$r.r-[int](1.5*(8+78+52+28+28+13+19+38*$Slot))
+ $ix=$r.r-[int](1.5*(8+78+52+30+28+28+13+19+38*$Slot))
  # on the icon first: the source window is still in front then
  Glide 700 400 60; Button 2; Start-Sleep -m 80; Glide 730 420 100; Glide $ix $iy 300; Start-Sleep -m 200
  & "$PSScriptRoot\shot.ps1" "$out\drag.png" ($r.l-60) 1380 1100 220

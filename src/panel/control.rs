@@ -6,7 +6,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use super::{Outcome, View};
 use crate::bar::action::Action;
 use crate::render::ui::{Align, BLUE, Font, GREEN, ORANGE, Ui, rect};
-use crate::system::controls::{Command, Controls, State, brightness, power, saving};
+use crate::system::brightness::{Screen, known};
+use crate::system::controls::{Command, Controls, State, power, saving};
 
 const W: f32 = 348.0;
 const PAD: f32 = 16.0;
@@ -21,14 +22,12 @@ const COLUMN: f32 = INNER / 5.0;
 const ROW: f32 = 74.0;
 
 const DISPLAY_Y: f32 = PAD + PILL_H + GAP;
-const SOUND_Y: f32 = DISPLAY_Y + SLIDER_H + GAP;
-const ROUND_Y: f32 = SOUND_Y + SLIDER_H + 14.0;
-const FOOT_Y: f32 = ROUND_Y + 2.0 * ROW;
+/// More screens than this would not fit.
+const SCREENS: usize = 3;
 
 const WIFI: u32 = 1;
 const BLUETOOTH: u32 = 2;
 const VOLUME: u32 = 3;
-const BRIGHTNESS: u32 = 4;
 const MUTE: u32 = 5;
 const NETWORKS: u32 = 6;
 const DEVICES: u32 = 7;
@@ -45,6 +44,8 @@ const CAST: u32 = 17;
 const SHARE: u32 = 18;
 const CAPTIONS: u32 = 19;
 const ACCESS: u32 = 20;
+/// One for each screen from here on.
+const BRIGHTNESS: u32 = 100;
 
 /// The round buttons in order: id, glyph, name, colour while on.
 const ROUNDS: [(u32, &str, &str, [f32; 3]); 10] = [
@@ -62,17 +63,33 @@ const ROUNDS: [(u32, &str, &str, [f32; 3]); 10] = [
 
 pub struct Control {
     controls: Controls,
-    /// Room the brightness slider leaves on PCs whose screen has none.
-    up: f32,
+    /// A slider for each, while the panel is open.
+    screens: Vec<Screen>,
 }
 
 impl Control {
     pub fn new(notify: HWND) -> Control {
-        Control { controls: Controls::start(notify), up: if brightness().is_some() { 0.0 } else { SLIDER_H + GAP } }
+        Control { controls: Controls::start(notify), screens: known().into_iter().take(SCREENS).collect() }
     }
 
     fn state(&self) -> State {
         self.controls.state.lock().unwrap().clone()
+    }
+
+    fn sound(&self) -> f32 {
+        DISPLAY_Y + self.screens.len() as f32 * (SLIDER_H + GAP)
+    }
+
+    fn rounds(&self) -> f32 {
+        self.sound() + SLIDER_H + 14.0
+    }
+
+    fn foot(&self) -> f32 {
+        self.rounds() + 2.0 * ROW
+    }
+
+    fn screen(&self, id: u32) -> Option<&Screen> {
+        self.screens.get(id.checked_sub(BRIGHTNESS)? as usize)
     }
 
     /// Show the change now; the device follows.
@@ -81,7 +98,7 @@ impl Control {
         match c {
             Command::Volume(v) => s.volume = Some((v, false)),
             Command::Mute(m) => s.volume = s.volume.map(|v| (v.0, m)),
-            Command::Brightness(b) => s.brightness = Some(b),
+            Command::Brightness(key, b) => s.screens.iter_mut().filter(|d| d.key == key).for_each(|d| d.level = b),
             Command::Wifi(on) => s.wifi = Some(on),
             Command::Bluetooth(on) => s.bluetooth = Some(on),
             Command::Airplane(on) => s.airplane = Some(on),
@@ -139,7 +156,7 @@ fn pill(ui: &mut Ui, x: f32, (id, more): (u32, u32), glyph: &str, name: &str, st
 fn slider(ui: &mut Ui, y: f32, id: u32, name: &str, (left, right): (f32, f32), at: Option<f32>) {
     ui.card(rect(PAD, y, INNER, SLIDER_H), 22.0);
     ui.ink(0.95);
-    ui.text(name, Font::Bold, Align::Left, rect(PAD + 16.0, y + 8.0, 160.0, 18.0));
+    ui.text(name, Font::Bold, Align::Left, rect(PAD + 16.0, y + 8.0, 190.0, 18.0));
     ui.ink(0.6);
     let value = at.map_or("Không hỗ trợ".into(), |v| format!("{}%", (v * 100.0).round()));
     ui.text(&value, Font::Small, Align::Right, rect(W - PAD - 116.0, y + 8.0, 100.0, 18.0));
@@ -177,7 +194,7 @@ pub fn battery_glyph(percent: u32, plugged: bool) -> char {
 
 impl View for Control {
     fn size(&self) -> (f32, f32) {
-        (W, FOOT_Y + 54.0 - self.up)
+        (W, self.foot() + 54.0)
     }
 
     fn radius(&self) -> f32 {
@@ -194,13 +211,14 @@ impl View for Control {
         }
         pill(ui, PAD + PILL + GAP, (BLUETOOTH, DEVICES), "\u{E702}", "Bluetooth", s.bluetooth, "");
 
-        if self.up == 0.0 {
-            slider(ui, DISPLAY_Y, BRIGHTNESS, "Màn hình", (42.0, 20.0), s.brightness);
+        for (i, d) in self.screens.iter().enumerate() {
+            let (y, id) = (DISPLAY_Y + i as f32 * (SLIDER_H + GAP), BRIGHTNESS + i as u32);
+            slider(ui, y, id, &d.name, (42.0, 20.0), Some(self.position(id)));
             ui.ink(0.8);
-            ui.text("\u{E706}", Font::Glyph, Align::Center, rect(PAD + 8.0, DISPLAY_Y + 29.0, 30.0, 30.0));
+            ui.text("\u{E706}", Font::Glyph, Align::Center, rect(PAD + 8.0, y + 29.0, 30.0, 30.0));
         }
 
-        let sound = SOUND_Y - self.up;
+        let sound = self.sound();
         let muted = s.volume.is_some_and(|v| v.1);
         slider(ui, sound, VOLUME, "Âm thanh", (42.0, 48.0), s.volume.map(|v| if muted { 0.0 } else { v.0 }));
         let speaker = rect(PAD + 8.0, sound + 29.0, 30.0, 30.0);
@@ -214,7 +232,7 @@ impl View for Control {
         ui.text("\u{E7F5}", Font::Glyph, Align::Center, output);
 
         for (i, (id, glyph, name, color)) in ROUNDS.into_iter().enumerate() {
-            let (x, y) = (PAD + (i % 5) as f32 * COLUMN, ROUND_Y - self.up + (i / 5) as f32 * ROW);
+            let (x, y) = (PAD + (i % 5) as f32 * COLUMN, self.rounds() + (i / 5) as f32 * ROW);
             // The rest open a Windows panel or page.
             let state = match id {
                 AIRPLANE => s.airplane,
@@ -230,7 +248,7 @@ impl View for Control {
             ui.text(name, Font::Small, Align::Center, rect(x, y + ROUND + 3.0, COLUMN, 16.0));
         }
 
-        let y = FOOT_Y - self.up;
+        let y = self.foot();
         if let Some((percent, plugged)) = power() {
             ui.button(rect(PAD, y, 190.0, 38.0), BATTERY, 19.0);
             ui.text(&battery_glyph(percent, plugged).to_string(), Font::Glyph, Align::Center, rect(PAD + 8.0, y, 30.0, 38.0));
@@ -282,16 +300,22 @@ impl View for Control {
     }
 
     fn slides(&self, id: u32) -> bool {
-        matches!(id, VOLUME | BRIGHTNESS)
+        id == VOLUME || self.screen(id).is_some()
     }
 
     fn slide(&mut self, id: u32, at: f32) {
-        self.set(if id == VOLUME { Command::Volume(at) } else { Command::Brightness(at) });
+        match self.screen(id) {
+            Some(d) => self.set(Command::Brightness(d.key, at)),
+            None => self.set(Command::Volume(at)),
+        }
     }
 
     fn position(&self, id: u32) -> f32 {
         let s = self.state();
-        if id == VOLUME { s.volume.map_or(0.0, |v| v.0) } else { s.brightness.unwrap_or(0.0) }
+        match self.screen(id) {
+            Some(d) => s.screens.iter().find(|n| n.key == d.key).unwrap_or(d).level,
+            None => s.volume.map_or(0.0, |v| v.0),
+        }
     }
 
     fn wheel(&mut self, up: bool) {

@@ -309,7 +309,9 @@ impl Idents {
 /// Re-read the open windows into `apps`, keeping order and icons.
 pub fn refresh(apps: &mut Vec<App>, idents: &mut Idents) {
     unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
-        if is_app_window(h) {
+        // Apps may ask the taskbar to leave a window out: Explorer marks it with this.
+        let unwanted = || !unsafe { GetPropW(h, w!("ITaskList_Deleted")) }.is_invalid();
+        if is_app_window(h) && !unwanted() {
             unsafe { (*(out.0 as *mut Vec<HWND>)).push(h) };
         }
         true.into()

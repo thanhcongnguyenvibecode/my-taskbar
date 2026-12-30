@@ -11,6 +11,17 @@ use crate::system::apps::Icon;
 use crate::system::controls::power;
 use crate::update;
 
+/// Waves for how loud it is; a cross when nothing can be heard.
+fn speaker_glyph(now: Option<(f32, bool)>) -> &'static str {
+    match now {
+        None | Some((_, true)) => "\u{E74F}",
+        Some((v, _)) if v < 0.005 => "\u{E992}",
+        Some((v, _)) if v < 0.34 => "\u{E993}",
+        Some((v, _)) if v < 0.67 => "\u{E994}",
+        _ => "\u{E995}",
+    }
+}
+
 impl Bar {
     pub(super) fn paint(&self, ui: &Ui) {
         let s = self.s;
@@ -50,6 +61,11 @@ impl Bar {
                         let side = (TRAY_ICON * (1.0 + 0.2 * heat) * s).round();
                         ui.image(b, rect((cx - side / 2.0).round(), (mid - side / 2.0).round(), side, side));
                     }
+                }
+                Kind::Speaker => {
+                    let now = self.speaker.as_ref().and_then(|v| v.now());
+                    ui.ink(if now.is_some() { 0.85 + 0.15 * heat } else { 0.35 });
+                    ui.text(speaker_glyph(now), Font::Glyph, Align::Center, cell);
                 }
                 Kind::Status => {
                     ui.ink(0.95);

@@ -28,7 +28,8 @@ else{
  Patch 'src\main.rs' 'bar.frame();' '{ let t = std::time::Instant::now(); let gap = LAST.lock().unwrap().replace(t).map_or(0, |l| (t - l).as_micros()); bar.frame(); FRAMES.lock().unwrap().push((gap, t.elapsed().as_micros())); if !bar.busy() { *LAST.lock().unwrap() = None; } }'
  Patch 'src\main.rs' 'bar.end();' 'bar.end(); if let Some(f) = std::env::var_os("FRAMES") { let _ = std::fs::write(f, format!("{} pictures\n", PICTURES.load(std::sync::atomic::Ordering::SeqCst)) + &FRAMES.lock().unwrap().iter().map(|(g, w)| format!("{g} {w}\n")).collect::<String>()); }'
  Patch 'src\render\capture.rs' 'self.publish(bg, r);' 'self.publish(bg, r); crate::PICTURES.fetch_add(1, SeqCst);'
- foreach($f in 'pub fn power() -> Option<(u32, bool)> {','pub fn brightness() -> Option<f32> {'){Patch 'src\system\controls.rs' $f ($f+' if std::env::var_os("SIM_PC").is_some() { return None; }')}
+ $f='pub fn power() -> Option<(u32, bool)> {'; Patch 'src\system\controls.rs' $f ($f+' if std::env::var_os("SIM_PC").is_some() { return None; }')
+ $f='pub fn known() -> Vec<Screen> {'; Patch 'src\system\brightness.rs' $f ($f+' if std::env::var_os("SIM_PC").is_some() { return vec![]; }')
 }
 Push-Location $copy
 try{cargo build --release --quiet --target-dir "$root\target\dev"; if($LASTEXITCODE){throw 'build failed'}}finally{Pop-Location;$env:UPDATE_API=$null}

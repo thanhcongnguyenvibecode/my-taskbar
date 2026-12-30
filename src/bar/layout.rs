@@ -7,6 +7,7 @@ pub const ICON: f32 = 30.0;
 pub const CELL: f32 = 38.0;
 const PAD: f32 = 8.0;
 const SEP: f32 = 13.0;
+const SPEAKER: f32 = 30.0;
 const STATUS: f32 = 52.0;
 const CLOCK: f32 = 78.0;
 const CHEVRON: f32 = 28.0;
@@ -33,6 +34,8 @@ pub enum Kind {
     /// Opens the panel with the other tray icons.
     Chevron,
     Tray(usize),
+    /// The volume: dragged sideways or turned with the wheel.
+    Speaker,
     Status,
     Clock,
 }
@@ -52,13 +55,13 @@ pub struct Slot {
     pub w: f32,
 }
 
-/// The bar at rest, and its width. `status`: with the button of the control centre.
+/// The bar at rest, and its width. `status`: with the volume and the button of the control centre.
 pub fn slots(apps: usize, chevron: bool, tray: usize, status: bool, s: f32) -> (Vec<Slot>, f32) {
     let mut x = PAD * s;
     let mut out = vec![];
     let icons = std::iter::once(Kind::Start).chain((0..apps).map(Kind::App)).map(|k| (k, CELL));
     let tray = chevron.then_some((Kind::Chevron, CHEVRON)).into_iter().chain((0..tray).map(|i| (Kind::Tray(i), TRAY_CELL)));
-    for (kind, w) in icons.chain([(Kind::Sep, SEP)]).chain(tray).chain(status.then_some((Kind::Status, STATUS))).chain([(Kind::Clock, CLOCK)]) {
+    for (kind, w) in icons.chain([(Kind::Sep, SEP)]).chain(tray).chain(status.then_some([(Kind::Speaker, SPEAKER), (Kind::Status, STATUS)]).into_iter().flatten()).chain([(Kind::Clock, CLOCK)]) {
         out.push(Slot { kind, x, w: w * s });
         x += w * s;
     }
