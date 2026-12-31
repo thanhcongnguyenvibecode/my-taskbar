@@ -11,7 +11,7 @@ Taskbar liquid glass kiểu macOS cho Windows, viết bằng Rust, thay thế ta
 - Kiến trúc rõ ràng, dễ mở rộng; ít mã, ít thư viện (chỉ các crate `windows*`, thêm `winresource` lúc build).
 - Không để người dùng rơi vào cảnh không có taskbar nào.
 
-## Trạng thái (30/12/2026, bản 1.5.1)
+## Trạng thái (31/12/2026, bản 1.6.0)
 
 Đã xong: thanh, khay hệ thống, lịch, trung tâm điều khiển, menu, thông báo kính, kéo thả tệp, dải lấp dưới cửa sổ lớn, bảng Start, cài đặt / gỡ,
 cập nhật OTA. Bộ cài: `dist\MyTaskbar-Setup.exe`.
@@ -28,8 +28,8 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
-- Bảng clipboard (Win+V) và emoji (Win+.) (sau 1.5.1): người dùng đã thử trên PC, báo ổn (31/12/2026), không nói rõ với ứng dụng nào. Chưa thấy tệp emoji vừa dùng được ghi, nên chưa chắc đã chọn emoji nào. `insert.ps1` đã viết nhưng chưa chạy. Laptop 150 % thì chưa.
-- Trang Wi-Fi (sau 1.5.1): PC không có Wi-Fi, mới thử bằng mạng giả trong test và ảnh vẽ. Trên laptop chưa thử gì: đọc danh sách, vào mạng đã lưu, mạng mới, sai mật khẩu, ngắt, quyền Vị trí.
+- Bảng clipboard (Win+V) và emoji (Win+.) (1.6.0): người dùng đã thử trên PC, báo ổn (31/12/2026), không nói rõ với ứng dụng nào. Chưa thấy tệp emoji vừa dùng được ghi, nên chưa chắc đã chọn emoji nào. `insert.ps1` đã viết nhưng chưa chạy. Laptop 150 % thì chưa.
+- Trang Wi-Fi (1.6.0): PC không có Wi-Fi, mới thử bằng mạng giả trong test và ảnh vẽ. Trên laptop chưa thử gì: đọc danh sách, vào mạng đã lưu, mạng mới, sai mật khẩu, ngắt, quyền Vị trí.
 - Trang Chiếu và Chế độ nguồn trong trung tâm điều khiển (1.5.1): mới đọc trạng thái trên PC một màn hình, gói nguồn High performance; chưa đổi chế độ chiếu hay chế độ nguồn thật. **Đừng tự bấm Chiếu khi thử: màn hình có thể tắt.**
 - Thanh hiện ở mép dưới lúc toàn màn hình (1.5.0): đã thử với cửa sổ giả video (`edge.ps1`), người dùng đã thử YouTube thật, được. Game thật và màn hình phụ thì chưa.
 - Kéo tệp từ bảng Start (1.5.0): đã kéo thật vào cửa sổ thử, cả đi qua icon (`give.ps1`). Photoshop, Illustrator, CapCut thật thì chưa; hình đi theo con trỏ cũng chưa xem.
@@ -280,6 +280,7 @@ Trên PC (RTX 3060, 59 Hz, 24/12/2026, sau `settle`): đứng yên hay cuộn tr
 Tìm với bảng hai cột (`find.ps1`, PC, 30/12/2026, gồm mọi tiến trình): 94 MB sau 4 lần tìm, 86 MB khi đã đóng.
 Trung tâm điều khiển mở (PC, 30/12/2026): 78 MB, trang âm thanh cũng vậy; lúc nghỉ 65 MB, đều gồm cả tiến trình canh giữ.
 Sau khi người dùng thử hai bảng clipboard và emoji (PC, 31/12/2026, gồm tiến trình canh giữ): lúc nghỉ 72 MB, cao nhất từ lúc chạy 93 MB (không rõ lúc đó đang mở bảng nào).
+Vừa khởi động, chưa mở gì (PC, 31/12/2026, chưa kể canh giữ): 62,5 MB trước hai bảng này, 63,0 MB ở 1.6.0. Mở các bảng rồi đóng thì còn giữ thêm khoảng 7 MB; so RAM giữa hai bản phải so cùng lúc vừa khởi động.
 Hai thanh thử trên một màn hình (`two.ps1`, `--still`, 24/12/2026): 86 MB so với 79 MB của một thanh; mở Start 92 MB, sau vài menu 98 MB. Màn hình thứ hai thật còn thêm ảnh nền của nó: đo lại khi có.
 Tìm tệp (`find.ps1`, PC, 28/12/2026, thanh / mở Start / sau 4 lần tìm, chưa kể 2 MB của tiến trình canh giữ): 74 / 80 / 87 MB, bản 1.3.11 là 81 / 88 / 91 MB. Giả lập 150 % trên PC: 83 / 95 / 103 MB, bản 1.3.11
 là 133 / 141 / 145 MB. Laptop thật (Intel, 150 %) chưa đo. Riêng phần tìm tệp giữ chưa tới 8 MB; phần còn lại chủ yếu là đồ họa.
