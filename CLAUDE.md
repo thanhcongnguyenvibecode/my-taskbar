@@ -168,6 +168,8 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Bảng Start được đọc trước 3 giây sau khi thanh chạy (`TIMER_AHEAD`): đọc lúc mở thì lần đầu phải chờ `Export-StartLayout` rồi mới tới icon.
 - Khi tìm, chỉ mũi tên hoặc nút `›` mới đổi mục đang chọn (`Start::chosen`), rê chuột thì không: chuột phải đi ngang các dòng khác để sang cột phải, đổi theo thì dễ bấm nhầm Gỡ cài đặt của ứng dụng khác.
   Lệnh tới chậm chỉ được nhận nếu còn đúng mục đang chọn (`offer`).
+- Thứ đã mở sau khi gõ gì được nhớ ở `%APPDATA%\my-taskbar\choices.txt` (`system/choices.rs`, tối đa 300 dòng, chỉ trên máy) và lên đầu lần sau. Chỉ ứng dụng và chương trình, không có tệp: kết quả tệp tới sau, đưa lên đầu thì các dòng khác chạy khỏi con trỏ.
+- Đã xem `qivarnq3g/gonavo` (31/12/2026, GPL-3.0: chỉ học ý tưởng): đọc thẳng MFT, khoảng 3 ms nhưng dịch vụ quyền hệ thống giữ khoảng 107 MB. Không theo: chỉ mục của Windows trả lời trong 20–95 ms, không tốn RAM của thanh.
 - Hỏi lệnh phải ở tiến trình riêng: làm trong thanh thì shell nạp phần mở rộng của mọi chương trình và giữ luôn (+4,6 MB). Icon lớn cũng vậy, tiến trình đọc nó nghỉ ngay sau khi đọc; `ALONE` không cho hai tiến trình này chạy cùng lúc.
 - Lệnh chuột phải trong bảng Start hỏi từ `IContextMenu` của chính Windows (`verbs.rs`, ~100 ms, luồng riêng) và cũng do nó thực hiện. Tệp gần đây lấy từ
   `IApplicationDocumentLists`. Lệnh riêng trong jump list của từng app (như "Cửa sổ ẩn danh") nằm trong tệp không công bố: không có. Với tệp thì không hỏi shell: nó nạp mọi phần mở rộng vào thanh.

@@ -324,6 +324,29 @@ pub fn rank(name: &str, query: &str) -> Option<u8> {
     rank_of(name, query).or_else(|| (words.len() > 1 && words.iter().all(|w| rank_of(name, w).is_some())).then_some(3))
 }
 
+/// The same for a program, which also answers to the first letters of its words: "vsc" is Visual Studio Code.
+pub fn rank_app(name: &str, query: &str) -> Option<u8> {
+    let short = || {
+        let query = query.trim();
+        // One letter alone is found anyway.
+        (query.chars().nth(1).is_some() && query.chars().all(char::is_alphanumeric)).then(|| rank_of(&initials(name), query)).flatten()
+    };
+    match rank(name, query) {
+        Some(at @ 0..=1) => Some(at),
+        other => short().map(|_| 1).or(other),
+    }
+}
+
+/// Of the words in `name`, and of those written together as in "PowerPoint".
+fn initials(name: &str) -> String {
+    let mut before = ' ';
+    name.chars().filter(|c| {
+        let first = c.is_alphanumeric() && !before.is_alphanumeric() || c.is_uppercase() && before.is_lowercase();
+        before = *c;
+        first
+    }).collect()
+}
+
 fn rank_of(name: &str, query: &str) -> Option<u8> {
     // To Windows this one is a letter of its own, not a marked d.
     let wide = |t: &str| t.replace(['đ', 'Đ'], "d").encode_utf16().collect::<Vec<_>>();
@@ -352,6 +375,19 @@ mod tests {
         assert_eq!(rank("BÁO CÁO TIKTOK NĂM 2025.xlsx", "tiktok bao"), Some(3));
         assert_eq!(rank("BÁO CÁO TIKTOK NĂM 2025.xlsx", "tiktok thang"), None);
         assert_eq!(rank("Calculator", "c++"), None);
+    }
+
+    #[test]
+    fn programs_by_their_first_letters() {
+        assert_eq!(rank_app("Visual Studio Code", "vsc"), Some(1));
+        assert_eq!(rank_app("Adobe After Effects 2024", "ae"), Some(1));
+        assert_eq!(rank_app("PowerPoint", "PP"), Some(1));
+        assert_eq!(rank_app("Máy tính", "mt"), Some(1));
+        assert_eq!(rank_app("Ổ Đĩa", "od"), Some(1));
+        // The name itself comes first.
+        assert_eq!(rank_app("Notepad", "no"), Some(0));
+        assert_eq!(rank_app("Notepad", "pad"), Some(2));
+        assert_eq!((rank_app("Visual Studio Code", "vc"), rank_app("Zalo", "x")), (None, None));
     }
 
     #[test]

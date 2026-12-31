@@ -3,6 +3,7 @@
 pub mod apps;
 pub mod autostart;
 pub mod brightness;
+pub mod choices;
 pub mod controls;
 pub mod drop;
 pub mod find;

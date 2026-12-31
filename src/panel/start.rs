@@ -2,6 +2,7 @@
 //! and power. Whatever the state, `arrange` lays everything out as `Piece`s; painting, clicks and arrows only use those.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use super::{Outcome, View};
 use crate::bar::action::Action;
 use crate::render::gpu;
 use crate::render::ui::{Align, BLUE, Font, RED, Ui, rect};
+use crate::system::choices::Choices;
 use crate::system::find::{self, Finder, Found};
 use crate::system::start::{self, Entry, GROUPS, Lists};
 use crate::system::verbs;
@@ -116,6 +118,8 @@ pub struct Start {
     acts: Vec<Act>,
     lists: Lists,
     query: String,
+    /// What was opened for which `query` before.
+    choices: Choices,
     finder: Finder,
     found: Found,
     /// All of `query` is selected: what is typed next replaces it.
@@ -140,7 +144,7 @@ pub struct Start {
 impl Start {
     /// `px`: size of the icons. `photo`: of the pictures.
     pub fn new(bar: HWND, px: i32, photo: i32) -> Start {
-        let mut s = Start { bar, chosen: None, anew: false, acts: vec![], lists: start::lists(), query: String::new(), finder: Finder::new(bar, px, photo), found: Found::default(), selected: false, all_pins: false, all_recent: false, listing: false, group: None, pieces: vec![], height: 0.0, top: 0.0, turned: None, icons: Default::default(), photos: Default::default() };
+        let mut s = Start { bar, chosen: None, anew: false, acts: vec![], lists: start::lists(), query: String::new(), choices: Choices::load(), finder: Finder::new(bar, px, photo), found: Found::default(), selected: false, all_pins: false, all_recent: false, listing: false, group: None, pieces: vec![], height: 0.0, top: 0.0, turned: None, icons: Default::default(), photos: Default::default() };
         s.arrange();
         s
     }
@@ -151,16 +155,19 @@ impl Start {
         let q = self.query.trim();
         let recent = |(e, at): &(Arc<Entry>, Option<std::time::SystemTime>)| (e.clone(), at.map_or("Mới thêm".into(), |t| start::ago(t.elapsed().unwrap_or_default())));
         if !q.is_empty() {
-            let mut found: Vec<_> = l.all.iter().filter_map(|e| Some((start::rank(&e.name, q)?, e))).collect();
-            found.sort_by_key(|f| f.0);
-            out.rows(found.into_iter().map(|f| (f.1.clone(), String::new())).collect());
-            // Below the apps, however well they match: many are installers and tools.
-            let mut others: Vec<_> = l.others.iter().filter_map(|e| Some((start::rank(&e.name, q)?, e))).collect();
-            others.sort_by_key(|f| f.0);
+            // What was opened for this before comes first, wherever it is from.
+            let rated = |of: &[Arc<Entry>]| of.iter().filter_map(|e| Some(((Reverse(self.choices.weight(q, &e.launch)), start::rank_app(&e.name, q)?), e.clone()))).collect::<Vec<_>>();
             let folder = |e: &Entry| Path::new(&e.launch).parent().map(|p| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()).unwrap_or_default();
+            let mut found: Vec<_> = rated(&l.all).into_iter().map(|(at, e)| (at, e, String::new())).collect();
+            let (known, mut others): (Vec<_>, Vec<_>) = rated(&l.others).into_iter().partition(|f| f.0.0.0 > 0);
+            found.extend(known.into_iter().map(|(at, e)| (at, folder(&e), e)).map(|(at, note, e)| (at, e, note)));
+            found.sort_by_key(|f| f.0);
+            out.rows(found.into_iter().map(|f| (f.1, f.2)).collect());
+            // Below the apps, however well they match: many are installers and tools.
+            others.sort_by_key(|f| f.0);
             if !others.is_empty() {
                 out.head("Chương trình khác", None);
-                out.rows(others.into_iter().take(OTHERS).map(|(_, e)| (e.clone(), folder(e))).collect());
+                out.rows(others.into_iter().take(OTHERS).map(|(_, e)| { let note = folder(&e); (e, note) }).collect());
             }
             // Files used lately are known at once. The rest comes from the index a moment later, below them, so that nothing
             // moves away from under the mouse. Until then what was found for the letters before is narrowed down.
@@ -237,6 +244,13 @@ impl Start {
         if let Some(e) = &self.chosen {
             self.acts.push(Act { glyph: "", text: "Mở".into(), action: Action::Open(e.launch.clone()), title: None });
             verbs::ask_soon(self.bar, e.launch.clone(), self.is_app(e));
+        }
+    }
+
+    /// `e` is opened. Files are left out: they come in after the programs, and would move those.
+    fn remember(&mut self, e: &Entry) {
+        if self.is_app(e) || self.lists.others.iter().any(|o| o.launch == e.launch) {
+            self.choices.add(&self.query, &e.launch);
         }
     }
 
@@ -642,6 +656,9 @@ impl View for Start {
             }
             ACTS..PICK => {
                 let Some(a) = self.acts.get((id - ACTS) as usize).map(|a| a.action.clone()) else { return Outcome::Keep };
+                if id == ACTS && let Some(e) = self.chosen.clone() {
+                    self.remember(&e);
+                }
                 // What becomes of pins is seen here.
                 let stay = matches!(a, Action::ToggleStartPin(_) | Action::StartPinFirst(_) | Action::ToggleBarPin(..));
                 return if stay { Outcome::Ask(a) } else { Outcome::Do(a) };
@@ -649,7 +666,10 @@ impl View for Start {
             _ => self.pieces.get(id as usize).and_then(|p| p.to.clone()),
         };
         match to {
-            Some(To::Open(e)) => return Outcome::Do(Action::Open(e.launch.clone())),
+            Some(To::Open(e)) => {
+                self.remember(&e);
+                return Outcome::Do(Action::Open(e.launch.clone()));
+            }
             Some(To::AllPins) => self.all_pins ^= true,
             Some(To::AllRecent) => self.all_recent ^= true,
             Some(To::Listing) => self.listing ^= true,
@@ -859,6 +879,30 @@ mod tests {
         assert_eq!((s.file(0), s.file(LARGE)), (Some(first.clone()), Some(first)));
         s.typed('\u{7f}');
         assert!(s.chosen.is_none() && s.acts.is_empty(), "no longer searching");
+    }
+
+    #[test]
+    fn what_was_opened_comes_first() {
+        let mut s = searching(&SOME, "n");
+        let first = |s: &Start| s.chosen.as_ref().unwrap().name.clone();
+        assert_eq!(first(&s), "Notepad");
+        s.click(1);
+        s.typed('\u{7f}');
+        s.typed('n');
+        assert_eq!(first(&s), "Narrator");
+        // One from outside the Start menu as well.
+        s.lists.others = vec![Arc::new(Entry { name: "Nen anh".into(), launch: r"C:\Tools\Nen\Nen anh.exe".into(), ..Default::default() })];
+        s.typed('\u{7f}');
+        "nen".chars().for_each(|c| _ = s.typed(c));
+        assert_eq!(first(&s), "Nén tệp");
+        let e = s.lists.others[0].clone();
+        s.remember(&e);
+        s.arrange();
+        assert_eq!(entry_of(&s.pieces[0]).unwrap().name, "Nen anh");
+        assert_eq!(s.pieces.iter().filter(|p| entry_of(p).is_some_and(|x| x.launch == e.launch)).count(), 1);
+        s.typed('\u{7f}');
+        "nt".chars().for_each(|c| _ = s.typed(c));
+        assert_eq!(first(&s), "Nén tệp");
     }
 
     /// `cargo test picture_of_a_search -- --ignored`
