@@ -41,6 +41,7 @@ fn main() {
             return system::icons::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(48), has("bigger"));
         }
         Some(system::verbs::FLAG) => return system::verbs::serve(args.get(1).map_or("", |a| a)),
+        Some(render::signs::FLAG) => return panel::emoji::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(30)),
         Some("--install") => setup::install(),
         Some("--uninstall") => setup::uninstall(has("--quiet")),
         // The installer is this same exe under another name.

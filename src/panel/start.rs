@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Interface;
 
 use super::menu::Item;
-use super::{Outcome, View};
+use super::{Outcome, View, neighbour};
 use crate::bar::action::Action;
 use crate::render::gpu;
 use crate::render::ui::{Align, BLUE, Font, RED, Ui, rect};
@@ -531,24 +531,6 @@ impl Pieces {
 /// What was found that this piece stands for.
 fn entry_of(p: &Piece) -> Option<&Arc<Entry>> {
     if let Look::Row(e, _) | Look::Photo(e) = &p.look { Some(e) } else { None }
-}
-
-/// Which of `all` arrow `k` leads to from `from`: the nearest one on that side, straight ahead before sideways.
-fn neighbour(from: D2D_RECT_F, all: impl Iterator<Item = (u32, D2D_RECT_F)>, k: VIRTUAL_KEY) -> Option<u32> {
-    let mid = |r: &D2D_RECT_F| ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-    let (x, y) = mid(&from);
-    all.filter_map(|(id, r)| {
-        let (dx, dy) = (mid(&r).0 - x, mid(&r).1 - y);
-        let (ahead, aside) = match k {
-            VK_LEFT => (-dx, dy),
-            VK_RIGHT => (dx, dy),
-            VK_UP => (-dy, dx),
-            _ => (dy, dx),
-        };
-        (ahead > 1.0 && (matches!(k, VK_UP | VK_DOWN) || aside.abs() < 20.0)).then_some((id, ahead + 2.0 * aside.abs()))
-    })
-    .min_by(|a, b| a.1.total_cmp(&b.1))
-    .map(|n| n.0)
 }
 
 impl Start {

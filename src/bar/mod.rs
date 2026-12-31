@@ -34,7 +34,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 use crate::panel::calendar::Calendar;
+use crate::panel::clips::Clips;
 use crate::panel::control::Control;
+use crate::panel::emoji::{self, Emoji};
 use crate::panel::menu::{Item, Menu};
 use crate::panel::preview::Preview;
 use crate::panel::start::{self, Start};
@@ -43,13 +45,17 @@ use crate::panel::tray::Tray;
 use crate::panel::{Panel, Place, View};
 use crate::render::capture::{WM_BACKDROP, union};
 use crate::render::gpu::{GLIDE, Glass, Gpu, Surface};
+use crate::render::signs::WM_SIGNS;
 use crate::render::ui::{Fonts, Ui, light_theme};
 use crate::system::apps::{self, App, Icon, Ident, WM_ICONS};
 use crate::system::brightness;
+use crate::system::caret;
+use crate::system::clips::WM_CLIPS;
 use crate::system::controls::{WM_CONTROLS, power};
 use crate::system::drop::{self, WM_DRAG, WM_GIVEN};
 use crate::system::screenshot::{self, WM_SHOT};
 use crate::system::find::WM_FOUND;
+use crate::system::insert;
 use crate::system::speaker::{self, Speaker, WM_SPEAKER};
 use crate::system::start::{self as entries, WM_ENTRIES};
 use crate::system::toasts::{self, WM_TOASTS};
@@ -100,6 +106,8 @@ const START: u32 = 5;
 const POPUP: u32 = 6;
 const PREVIEW: u32 = 7;
 const TRAY: u32 = 8;
+const CLIPS: u32 = 9;
+const EMOJI: u32 = 10;
 
 /// What a bar wants done that may concern the one on another screen.
 enum Cross {
@@ -183,6 +191,8 @@ pub struct Bar {
     /// For the bar in px, for panels in dip.
     fonts: Option<Fonts>,
     panel_fonts: Fonts,
+    /// Where somebody was typing when the clipboard or the emoji were asked for.
+    typed_at: RECT,
     monitor: RECT,
     s: f32,
     light: bool,
@@ -300,6 +310,7 @@ impl Bar {
                 surface: None,
                 wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
                 panel_fonts: Fonts::new(&dw, 1.0)?,
+                typed_at: RECT::default(),
                 dw,
                 fonts: None,
                 monitor: RECT::default(),
@@ -1130,6 +1141,27 @@ impl Bar {
         }
     }
 
+    /// The clipboard or the emoji, next to where somebody is typing.
+    fn toggle_insert(&mut self, owner: u32) {
+        let open = self.panel.owner();
+        if !matches!(open, Some(CLIPS | EMOJI)) {
+            // Asked while that app still has the focus.
+            self.typed_at = caret::find();
+        }
+        self.close_panel();
+        if open != Some(owner) {
+            self.show_insert(owner);
+        }
+    }
+
+    /// The same where the other one was.
+    fn show_insert(&mut self, owner: u32) {
+        self.close_preview();
+        let view: Box<dyn View> = if owner == CLIPS { Box::new(Clips::new(self.input, self.s)) } else { Box::new(Emoji::new(self.input, self.s)) };
+        let area = RECT { bottom: self.win.top + (ABOVE * self.s) as i32, ..self.monitor };
+        self.open_in(area, Place::Near(self.typed_at), view, owner);
+    }
+
     fn open_start(&mut self) {
         self.close_preview();
         entries::refresh(self.input, self.start_px());
@@ -1248,10 +1280,13 @@ impl Bar {
 
     /// `icons`: clear of the icons, which stand taller while the mouse is on them.
     fn open_at(&mut self, x: i32, icons: bool, view: Box<dyn View>, owner: u32) {
-        let Some(gpu) = &self.gpu else { return };
         let up = if icons { ICON * GROW } else { 0.0 };
-        let at = (x, self.win.top + ((ABOVE - up) * self.s) as i32);
-        match self.panel.open(view, owner, gpu, self.monitor, Place::Above(at.0, at.1), self.s) {
+        self.open_in(self.monitor, Place::Above(x, self.win.top + ((ABOVE - up) * self.s) as i32), view, owner);
+    }
+
+    fn open_in(&mut self, area: RECT, place: Place, view: Box<dyn View>, owner: u32) {
+        let Some(gpu) = &self.gpu else { return };
+        match self.panel.open(view, owner, gpu, area, place, self.s) {
             Ok(()) => {
                 self.look();
                 if self.still {
@@ -1375,6 +1410,8 @@ impl Bar {
         if had_focus {
             let _ = unsafe { SetForegroundWindow(self.foreground) };
         }
+        // There can be anything in what was copied.
+        self.panel_fonts.forget();
         if let Some(g) = &self.gpu {
             g.trim();
         }
@@ -1546,6 +1583,9 @@ impl Bar {
                 self.offer();
             }
             Action::Verb(launch, verb) => verbs::run(launch, verb),
+            Action::Insert(what) => insert::into(self.foreground, what),
+            Action::Clips => self.show_insert(CLIPS),
+            Action::Emoji => self.show_insert(EMOJI),
             Action::Lock => {
                 if let Err(e) = unsafe { LockWorkStation() } {
                     warn(format!("Không khóa được máy: {e}"));
@@ -1680,7 +1720,7 @@ impl Bar {
                 }
                 self.dirty = true;
             }
-            WM_ENTRIES | WM_FOUND => self.panel.refresh(),
+            WM_ENTRIES | WM_FOUND | WM_CLIPS | WM_SIGNS => self.panel.refresh(),
             WM_VERBS => {
                 // Not the answer to an earlier question.
                 let Some(o) = verbs::answer() else { return };
@@ -1702,6 +1742,7 @@ impl Bar {
             WM_TIMER if e.w.0 == TIMER_VERBS => self.open_app_menu(Options::default()),
             WM_TIMER if e.w.0 == TIMER_AHEAD => {
                 let _ = unsafe { KillTimer(Some(self.input), TIMER_AHEAD) };
+                emoji::prepare(self.input, self.s);
                 entries::refresh(self.input, self.start_px());
                 // Right after signing in Explorer may not answer yet.
                 if entries::lists().all.is_empty() {

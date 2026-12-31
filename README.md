@@ -25,6 +25,8 @@ File chưa có chữ ký số nên Windows SmartScreen có thể cảnh báo ở
   Bấm một ngày để xem còn bao lâu và can chi của ngày, tháng, năm; nút bên cạnh mở ngày đó trên xemlicham.com.
 - **Loa** (laptop: loa và pin) bấm để mở trung tâm điều khiển; giữ và kéo ngang hoặc lăn chuột để chỉnh âm lượng, bấm chuột giữa để tắt / bật tiếng.
   Trong trung tâm điều khiển, bật / tắt ngay tại chỗ: Wi-Fi, Bluetooth, máy bay, phát Wi-Fi, ánh sáng ban đêm, âm lượng, thiết bị phát và âm lượng từng ứng dụng (nút ở cuối thanh âm thanh), độ sáng của từng màn hình đang sáng (màn hình rời phải hỗ trợ DDC/CI), chiếu ra màn hình thứ hai, chế độ nguồn (nút Tiết kiệm). Mũi tên cạnh Wi-Fi mở danh sách mạng: bấm để kết nối, nhập mật khẩu ngay trong bảng, bấm mạng đang dùng để ngắt (Windows 11 có thể đòi bật quyền Vị trí). Mở bảng hoặc trang của Windows: tiết kiệm pin, VPN, truyền, chia sẻ, phụ đề, trợ năng.
+- **Win+V** mở lịch sử clipboard: bấm một mục để dán vào ứng dụng đang dùng, gõ để tìm, thùng rác để xóa. Cần bật lịch sử clipboard của Windows.
+- **Win+.** mở emoji, ký hiệu và mặt chữ: tìm bằng tiếng Việt (không cần dấu) hoặc tiếng Anh, giữ Shift để chọn nhiều. Cả hai bảng hiện cạnh chỗ bạn đang gõ và có nút mở bảng gốc của Windows.
 - **Đang xem toàn màn hình** (YouTube, phim): giữ con trỏ ở sát mép dưới, khoảng giữa màn hình, thì thanh trượt lên; rời ra thì ẩn. Không hiện khi chơi game.
 - **Dưới cửa sổ lớn**, dải trống ở đáy màn hình mang màu nền của cửa sổ ở mép dưới (một màu phẳng, không phản chiếu), không lộ hình nền.
 - **Chuột phải vào chỗ trống:** về màn hình chính (chọn lần nữa để các cửa sổ trở lại), Cài đặt Windows, Task Manager, ẩn / hiện taskbar Windows, tự chạy cùng Windows, cập nhật.

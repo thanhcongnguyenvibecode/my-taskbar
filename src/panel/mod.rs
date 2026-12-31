@@ -2,8 +2,10 @@
 //! a `View`: `start`, `calendar`, `control`, `tray` or `menu`. A new pop-up only needs a new `View`.
 
 pub mod calendar;
+pub mod clips;
 mod lunar;
 pub mod control;
+pub mod emoji;
 pub mod menu;
 pub mod preview;
 pub mod start;
@@ -23,7 +25,8 @@ use windows::core::*;
 
 use crate::bar::action::Action;
 use crate::render::gpu::{Glass, Gpu, Surface};
-use crate::render::ui::{Fonts, Ui, inside};
+use crate::render::ui::{Align, Font, Fonts, Ui, inside, rect};
+use crate::system::copied;
 use crate::window::{self, Event};
 
 /// What a click leads to.
@@ -76,6 +79,10 @@ pub trait View {
     fn step(&mut self, _from: Option<u32>, _k: VIRTUAL_KEY) -> Option<u32> {
         None
     }
+    /// What Enter presses while nothing is lit.
+    fn first(&self) -> Option<u32> {
+        None
+    }
     /// What it shows changed in the background.
     fn refresh(&mut self) {}
     /// The same, returning where button `hover` is now.
@@ -101,6 +108,22 @@ pub enum Place {
     Above(i32, i32),
     /// A corner here, to whichever side there is room.
     Corner(POINT),
+    /// Next to this, without covering it: below if there is room, or else above, or at a side.
+    Near(RECT),
+}
+
+/// Left and bottom of glass `size` next to `r`, `gap` away from it and from the edges of `area`.
+fn near(r: RECT, (w, h): (i32, i32), gap: i32, area: RECT) -> (i32, i32) {
+    let (first, last) = (area.left + gap, area.right - gap - w);
+    let along = r.left.min(last).max(first);
+    if r.bottom + gap + h <= area.bottom - gap {
+        return (along, r.bottom + gap + h);
+    }
+    if r.top - gap - h >= area.top + gap {
+        return (along, r.top - gap);
+    }
+    let beside = if r.right + gap <= last { r.right + gap } else { r.left - gap - w };
+    (beside.min(last).max(first), (r.bottom + h / 2).min(area.bottom - gap).max(area.top + gap + h))
 }
 
 /// `size` as large as it fits into the middle of `r`.
@@ -109,6 +132,94 @@ fn centred(r: RECT, size: SIZE) -> RECT {
     let k = (w / size.cx.max(1) as f32).min(h / size.cy.max(1) as f32);
     let (x, y) = (((w - size.cx as f32 * k) / 2.0) as i32, ((h - size.cy as f32 * k) / 2.0) as i32);
     RECT { left: r.left + x, top: r.top + y, right: r.right - x, bottom: r.bottom - y }
+}
+
+/// Something typed on one line.
+#[derive(Default)]
+struct Field {
+    text: String,
+    /// All of it: what is typed next replaces it.
+    selected: bool,
+}
+
+impl Field {
+    fn clear(&mut self) {
+        *self = Field::default();
+    }
+
+    /// `c` was typed; no more than `most` letters fit. Returns whether it was of use.
+    fn typed(&mut self, c: char, most: usize) -> bool {
+        match c {
+            '\u{1}' => { // Ctrl+A
+                self.selected = !self.text.is_empty();
+                return self.selected;
+            }
+            '\u{8}' | '\u{7f}' | '\u{16}' => {}
+            // A space at the beginning presses what is lit.
+            c if c.is_control() || c == ' ' && self.text.is_empty() => return false,
+            _ => {}
+        }
+        let all = std::mem::take(&mut self.selected);
+        if all {
+            self.text.clear();
+        }
+        match c {
+            '\u{8}' => return self.text.pop().is_some() || all,
+            '\u{7f}' => self.text.clear(), // Ctrl+Backspace
+            // Ctrl+V
+            '\u{16}' => self.text.extend(copied().unwrap_or_default().trim().chars().filter(|c| !c.is_control())),
+            c => self.text.push(c),
+        }
+        if let Some((at, _)) = self.text.char_indices().nth(most) {
+            self.text.truncate(at);
+        }
+        true
+    }
+
+    /// With a lens and, while empty, what it is for.
+    fn paint(&self, ui: &mut Ui, r: D2D_RECT_F, hint: &str) {
+        let h = r.bottom - r.top;
+        ui.card(r, h / 2.0);
+        ui.ink(0.6);
+        ui.text("\u{E721}", Font::Glyph, Align::Center, rect(r.left + 8.0, r.top, 28.0, h));
+        let at = rect(r.left + 42.0, r.top, r.right - r.left - 56.0, h);
+        if self.text.is_empty() {
+            ui.ink(0.55);
+            ui.text(hint, Font::Body, Align::Left, at);
+        } else {
+            self.show(ui, &self.text, at);
+        }
+    }
+
+    /// `shown` stands for the text.
+    fn show(&self, ui: &Ui, shown: &str, r: D2D_RECT_F) {
+        if self.selected {
+            return ui.selected(shown, Font::Body, r);
+        }
+        ui.ink(0.95);
+        ui.text(&format!("{shown}|"), Font::Body, Align::Left, r);
+    }
+}
+
+/// Longest search.
+const SEARCH: usize = 40;
+
+/// Which of `all` arrow `k` leads to from `from`: the nearest one on that side, straight ahead before sideways.
+fn neighbour(from: D2D_RECT_F, all: impl Iterator<Item = (u32, D2D_RECT_F)>, k: VIRTUAL_KEY) -> Option<u32> {
+    let mid = |r: &D2D_RECT_F| ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+    let (x, y) = mid(&from);
+    all.filter_map(|(id, r)| {
+        let (dx, dy) = (mid(&r).0 - x, mid(&r).1 - y);
+        let (ahead, aside) = match k {
+            VK_LEFT => (-dx, dy),
+            VK_RIGHT => (dx, dy),
+            VK_UP => (-dy, dx),
+            _ => (dy, dx),
+        };
+        (ahead > 1.0 && (matches!(k, VK_UP | VK_DOWN) || aside.abs() < 20.0)).then_some((id, ahead + 2.0 * aside.abs()))
+    })
+    .min_by(|a, b| a.1.total_cmp(&b.1))
+    .map(|n| n.0)
 }
 
 /// Room around the glass for its shadow, dip.
@@ -178,6 +289,11 @@ impl Panel {
                 let left = if p.x + w > area.right { p.x - w } else { p.x };
                 let bottom = if p.y + h > area.bottom { p.y } else { p.y + h };
                 (left - edge, (bottom + edge).max(area.top + ph - slack))
+            }
+            Place::Near(r) => {
+                let edge = (EDGE * s) as i32;
+                let (left, bottom) = near(r, ((w * s) as i32, (h * s) as i32), (GAP * s) as i32, area);
+                (left - edge, bottom + edge)
             }
         };
         let left = left.min(area.right - pw + slack).max(area.left - slack);
@@ -501,10 +617,51 @@ impl Panel {
                 };
                 self.hover = Some(self.hits[next].1);
             }
-            (VK_RETURN, None) => return self.hover.and_then(|id| self.press(id)),
+            (VK_RETURN, None) => return self.hover.or(view.first()).and_then(|id| self.press(id)),
             _ => return None,
         }
         self.dirty = true;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_in_a_field() {
+        let mut f = Field::default();
+        let mut go = |keys: &str| {
+            let used = keys.chars().map(|c| f.typed(c, 8)).last().unwrap();
+            (f.text.clone(), f.selected, used)
+        };
+        assert_eq!(go(" "), ("".into(), false, false));
+        assert_eq!(go("\u{1}"), ("".into(), false, false), "nothing to select");
+        assert_eq!(go("tim đỏ"), ("tim đỏ".into(), false, true));
+        assert_eq!(go("\u{1}"), ("tim đỏ".into(), true, true));
+        assert_eq!(go("\r"), ("tim đỏ".into(), true, false), "Enter is not for the field");
+        assert_eq!(go("\u{8}"), ("".into(), false, true));
+        assert_eq!(go("nha\u{1}x"), ("x".into(), false, true));
+        assert_eq!(go("1234567890"), ("x1234567".into(), false, true));
+    }
+
+    #[test]
+    fn next_to_what_is_typed() {
+        let area = RECT { left: 0, top: 0, right: 2560, bottom: 1370 };
+        let caret = |x, y| RECT { left: x, top: y, right: x + 2, bottom: y + 20 };
+        let go = |r| near(r, (380, 500), 10, area);
+        assert_eq!(go(caret(700, 200)), (700, 730), "below");
+        assert_eq!(go(caret(700, 1200)), (700, 1190), "above");
+        assert_eq!(go(caret(2500, 200)), (2170, 730), "all of it on the screen");
+        // No room below or above on a low one: at the side, and never over the caret.
+        let low = RECT { bottom: 700, ..area };
+        let (left, bottom) = near(caret(700, 340), (380, 500), 10, low);
+        assert!(left > 702 && bottom <= 690 && bottom - 500 >= 10);
+        let (left, _) = near(caret(2400, 340), (380, 500), 10, low);
+        assert!(left + 380 < 2400);
+        // On a screen to the left of the main one.
+        let left = RECT { left: -1920, top: 0, right: 0, bottom: 1000 };
+        assert_eq!(near(caret(-1900, 100), (380, 500), 10, left), (-1900, 630));
     }
 }

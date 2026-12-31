@@ -5,11 +5,10 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-use super::{Outcome, View};
+use super::{Field, Outcome, View};
 use crate::bar::action::Action;
 use crate::render::ui::{Align, BLUE, Font, GREEN, ORANGE, Ui, rect};
 use crate::system::brightness::{Screen, known};
-use crate::system::copied;
 use crate::system::controls::{Command, Controls, Look, State, power, saving};
 use crate::system::sound::Form;
 use crate::system::wifi::{Lock, Network, fits, plain};
@@ -125,13 +124,13 @@ pub struct Control {
     screens: Vec<Screen>,
     below: Option<(Vec<u8>, Below)>,
     /// The password as typed so far, and whether it can be read.
-    key: String,
+    key: Field,
     plain: bool,
 }
 
 impl Control {
     pub fn new(notify: HWND, icons: Vec<(String, ID2D1Bitmap)>) -> Control {
-        Control { controls: Controls::start(notify), now: State::default(), icons, page: None, screens: known().into_iter().take(SCREENS).collect(), below: None, key: String::new(), plain: false }
+        Control { controls: Controls::start(notify), now: State::default(), icons, page: None, screens: known().into_iter().take(SCREENS).collect(), below: None, key: Field::default(), plain: false }
     }
 
     fn sound(&self) -> f32 {
@@ -475,7 +474,7 @@ impl Control {
         let note = match () {
             _ if near.joining.as_ref() == Some(&n.ssid) => "Đang kết nối…",
             _ if n.connected => "Đã kết nối",
-            _ if open == Some(Below::Key) && !plain(&self.key) => "Mật khẩu có dấu: hãy tắt bộ gõ tiếng Việt",
+            _ if open == Some(Below::Key) && !plain(&self.key.text) => "Mật khẩu có dấu: hãy tắt bộ gõ tiếng Việt",
             _ if failed == Some(true) => "Không vào được, có thể sai mật khẩu",
             _ if failed == Some(false) => "Không kết nối được",
             _ if open == Some(Below::Key) => "Mật khẩu có ít nhất 8 ký tự",
@@ -504,22 +503,21 @@ impl Control {
                 ui.ink(0.10);
                 ui.fill(field, 17.0);
                 let at = rect(field.left + 14.0, y, INNER - 104.0 - 50.0, 34.0);
-                if self.key.is_empty() {
+                if self.key.text.is_empty() {
                     ui.ink(0.55);
                     ui.text("Mật khẩu", Font::Body, Align::Left, at);
                 } else {
                     // The end of it, where the typing goes on.
-                    let count = self.key.chars().count();
-                    let shown: String = if self.plain { self.key.chars().skip(count.saturating_sub(16)).collect() } else { "•".repeat(count.min(20)) };
-                    ui.ink(0.95);
-                    ui.text(&format!("{shown}|"), Font::Body, Align::Left, at);
+                    let count = self.key.text.chars().count();
+                    let shown: String = if self.plain { self.key.text.chars().skip(count.saturating_sub(16)).collect() } else { "•".repeat(count.min(20)) };
+                    self.key.show(ui, &shown, at);
                 }
                 let eye = rect(field.right - 34.0, y + 2.0, 30.0, 30.0);
                 ui.ink(if self.plain { 0.95 } else { 0.55 });
                 ui.text("\u{E7B3}", Font::SmallGlyph, Align::Center, eye);
                 ui.button(eye, SHOW, 15.0);
                 let b = rect(field.right + 6.0, y, INNER - 16.0 - (field.right - field.left) - 6.0, 34.0);
-                let ready = fits(&self.key);
+                let ready = fits(&self.key.text);
                 if ready {
                     ui.color(BLUE, 1.0);
                     ui.fill(b, 17.0);
@@ -730,9 +728,9 @@ impl View for Control {
             NETWORKS => Action::Open("ms-settings:network-status".into()),
             NETWORK_SETTINGS => Action::Open("ms-settings:network-wifi".into()),
             LOCATION => Action::Open("ms-settings:privacy-location".into()),
-            JOIN if self.typing() && fits(&self.key) && s.nearby.joining.is_none() => {
+            JOIN if self.typing() && fits(&self.key.text) && s.nearby.joining.is_none() => {
                 let ssid = self.below.as_ref().map(|b| b.0.clone()).unwrap_or_default();
-                return self.toggle(Command::Join(ssid, self.key.clone()));
+                return self.toggle(Command::Join(ssid, self.key.text.clone()));
             }
             SHOW => {
                 self.plain = !self.plain;
@@ -793,20 +791,8 @@ impl View for Control {
     }
 
     fn typed(&mut self, c: char) -> bool {
-        if !self.typing() {
-            return false;
-        }
-        match c {
-            '\u{8}' => drop(self.key.pop()),
-            '\u{7f}' => self.key.clear(), // Ctrl+Backspace
-            // Ctrl+V
-            '\u{16}' => self.key.extend(copied().unwrap_or_default().trim().chars().take(63)),
-            c if c.is_control() => return false,
-            c => self.key.push(c),
-        }
         // Windows takes no longer ones.
-        self.key = self.key.chars().take(63).collect();
-        true
+        self.typing() && self.key.typed(c, 63)
     }
 
     fn wheel(&mut self, up: bool) {
@@ -956,13 +942,13 @@ mod tests {
         c.now.nearby.joining = None;
         c.now.nearby.failed = Some((b"Quan ca phe".to_vec(), true));
         c.follow(None);
-        assert!(c.typing() && c.key == "12345678");
+        assert!(c.typing() && c.key.text == "12345678");
         // Connected: nothing is left of it.
         c.now.nearby.networks[0].connected = false;
         c.now.nearby.failed = None;
         c.now.nearby.networks[2].connected = true;
         c.follow(None);
-        assert!(!c.typing() && c.key.is_empty());
+        assert!(!c.typing() && c.key.text.is_empty());
         // The password Windows had is wrong: asked for.
         c.now.nearby.failed = Some((b"Nha Cong".to_vec(), true));
         c.follow(None);

@@ -28,6 +28,7 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
+- Bảng clipboard (Win+V) và emoji (Win+.) (sau 1.5.1): người dùng đã thử trên PC, báo ổn (31/12/2026), không nói rõ với ứng dụng nào. Chưa thấy tệp emoji vừa dùng được ghi, nên chưa chắc đã chọn emoji nào. `insert.ps1` đã viết nhưng chưa chạy. Laptop 150 % thì chưa.
 - Trang Wi-Fi (sau 1.5.1): PC không có Wi-Fi, mới thử bằng mạng giả trong test và ảnh vẽ. Trên laptop chưa thử gì: đọc danh sách, vào mạng đã lưu, mạng mới, sai mật khẩu, ngắt, quyền Vị trí.
 - Trang Chiếu và Chế độ nguồn trong trung tâm điều khiển (1.5.1): mới đọc trạng thái trên PC một màn hình, gói nguồn High performance; chưa đổi chế độ chiếu hay chế độ nguồn thật. **Đừng tự bấm Chiếu khi thử: màn hình có thể tắt.**
 - Thanh hiện ở mép dưới lúc toàn màn hình (1.5.0): đã thử với cửa sổ giả video (`edge.ps1`), người dùng đã thử YouTube thật, được. Game thật và màn hình phụ thì chưa.
@@ -79,6 +80,7 @@ gọi `Bars::handle`, rồi `Bars::frame` nếu có gì cần vẽ. Không có g
 | `WM_FOUND` (+14) | `system/find.rs` | Có kết quả tìm tệp, hoặc icon của chúng (luồng chỉ sống khi bảng Start mở) |
 | `WM_SPEAKER` (+15) | `system/speaker.rs` | Âm lượng hoặc thiết bị âm thanh đổi (luồng sống suốt, chỉ thức khi Windows báo) |
 | `WM_GIVEN` (+16) | `system/drop.rs` | Kéo tệp từ bảng Start ra ngoài đã xong (luồng chỉ sống trong lúc kéo) |
+| `WM_CLIPS` (+17) | `system/clips.rs` | Đọc xong lịch sử clipboard, hoặc một ảnh trong đó (luồng chỉ sống trong lúc đọc) |
 | `WM_VERBS` (+11) | `system/verbs.rs` | Shell đã trả lời chuột phải trên một ứng dụng của bảng Start có những lệnh gì |
 
 Các cửa sổ, đều thuộc lớp `MyTaskbar`: `view` (hình của thanh, chuột đi xuyên qua), `input` (gần như trong suốt, nhận chuột và kéo thả), `panel` (Start / lịch / điều khiển / icon ẩn / menu,
@@ -193,6 +195,13 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Phím Win: `system/winkey.rs` nuốt lần nhả phím, gửi Win + phím ảo 0xE8 (đã đăng ký hotkey) rồi mới nhả. Nhờ vậy Start gốc không mở và thanh được quyền
   lấy tiêu điểm; chỉ `PostMessage` thì `SetForegroundWindow` bị từ chối. Khi cửa sổ chạy quyền quản trị ở trước, hook không nhận phím và Start gốc mở.
 - Win+số: hook nuốt phím, xếp số vào `NUMBERS` rồi gửi phím ảo 0x97 đã đăng ký hotkey, cùng lý do như phím Win (quyền lấy tiêu điểm). Win+Ctrl / Alt+số vẫn của Windows. Cửa sổ quyền quản trị ở trước thì Windows nhận, theo thứ tự của taskbar gốc.
+- Win+V, Win+. và Win+; cũng vậy, với phím ảo 0x98 và 0x99 (`panel_for`). Bảng lấy tiêu điểm, nên chọn xong phải trả về `Bar::foreground`, chờ tới khi đúng cửa sổ đó ở trước rồi mới gõ (`system/insert.rs`); không về được thì không gõ gì, để không dán nhầm chỗ.
+  Nút "Bảng của Windows" gửi phím qua `pass_on`: `press` thì hook của chính thanh giữ lại.
+- API clipboard của WinRT chỉ chạy ở luồng STA, và nó không cho biết mục nào được ghim. Nội dung chỉ giữ khi bảng mở; đóng thì xóa cả `Fonts::done`. Bài thử chỉ được in số lượng và độ dài, không in nội dung.
+- Đừng để Direct2D vẽ emoji màu trong thanh: vẽ hết danh sách tốn 110 MB và không trả lại (31/12/2026, đo được 145 MB trên thanh thật). `render/signs.rs`: tiến trình phụ `--signs <px>` vẽ một lần (2 giây, từng đợt 24 hình), cất ở `%APPDATA%\my-taskbar\emoji-<px>-*.bin`; đổi danh sách hoặc font thì vẽ lại.
+  Đừng đưa ảnh đó vào kho mã: hình là của font Segoe UI Emoji. Chữ trong clipboard vì vậy cũng vẽ emoji không màu (`Ui::lines`).
+- Chỗ đang gõ (`system/caret.rs`): con trỏ của Windows, rồi `OBJID_CARET` (trình duyệt, Electron, Office), rồi UI Automation, cuối cùng là chuột; chờ tối đa 150 ms. Không hỏi UI Automation với cửa sổ `Chrome_*`: trình duyệt sẽ dựng cây trợ năng cho mọi trang từ đó về sau.
+- Emoji nằm trong `src/panel/emoji.txt`, tên tiếng Việt đứng trước, từ khóa sau, tiếng Anh sau `|`; `LIKE` trong `emoji.rs` nối các từ cùng nghĩa. Mặt chữ dùng `|` trước tên vì có dấu cách bên trong. Emoji hay dùng lưu ở `%APPDATA%\my-taskbar\emoji.txt`. GIF, màu da và cờ thì không có.
 - Bấm giữ trên thanh dùng `SetCapture`, nên lúc thả phải tự xem con trỏ còn ở trên thanh không (`let_go`) mới coi là bấm. Esc khi đang kéo đi qua hook (`watch_escape`), vì thanh không bao giờ có tiêu điểm.
 - Chấm đỏ chỉ biết những thông báo thanh nhìn thấy: Không làm phiền và lúc toàn màn hình thì không có. Thông báo Windows chỉ cho tên ứng dụng; `owner` trong `toasts.rs` tìm ra exe qua Start.
 - Lúc có gì toàn màn hình (`Bar::full`), thanh chỉ hiện khi được gọi (`called`): chuột ở đúng hàng điểm ảnh cuối 0,18 giây, vì nút của trình phát nằm ngay phía trên. Xem chuột bằng hẹn giờ 90 ms chỉ chạy lúc đó, không đặt cửa sổ nào lên trên video.
@@ -234,6 +243,8 @@ Script PowerShell có thể bị chặn; khi đó chạy bằng `powershell -NoP
 | `cargo test pictures -- --ignored` | Vẽ trung tâm điều khiển, trang âm thanh, trang Wi-Fi (mạng giả) và icon loa ra `target\test\*.png` (nền phẳng, không có kính), không đụng màn hình: chạy được cả khi người dùng đang dùng máy |
 | `cargo test picture_of_a_search -- --ignored` | Vẽ bảng Start đang tìm ra `target\test\search*.png`, không đụng màn hình |
 | `cargo test moving_an_app -- --ignored` | Kéo icon, trả về bằng Esc, chấm đỏ: dựng thanh trong bộ nhớ, ảnh ở `target\test\bar-*.png`, không đụng màn hình và danh sách ghim |
+| `cargo test picture_of_ -- --ignored` | Như trên, thêm bảng clipboard (mục giả) và emoji ra `target\test\clips*.png`, `emoji*.png` |
+| `insert.ps1` | Win+. và Win+V mở bảng, thứ được chọn tới đúng cửa sổ thử, RAM. **Bấm phím thật** khoảng 20 giây; tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
 | `look.ps1` | Chụp thanh, nhãn, dải lấp, lịch, trung tâm điều khiển, menu, bản PC không pin |
 | `start.ps1` | Chụp bảng Start: ghim, cuộn, tìm, menu chuột phải, menu nguồn. Chỉ chạy khi máy rảnh: mất tiêu điểm là bảng đóng |
 | `find.ps1` | Chụp bảng Start khi tìm tệp, thư mục, chương trình ngoài Start Menu, và RAM. `-Scale 1.5` như laptop, `-Exe` để so với bản khác. Tự chờ máy rảnh 45 giây, tự bật lại thanh đang chạy |
@@ -268,6 +279,7 @@ chuyển tháng khoảng 165 khung/giây.
 Trên PC (RTX 3060, 59 Hz, 24/12/2026, sau `settle`): đứng yên hay cuộn trang đều dưới 1 % một nhân, RAM riêng 66–67 MB, bảng Start hiện sau 30–80 ms.
 Tìm với bảng hai cột (`find.ps1`, PC, 30/12/2026, gồm mọi tiến trình): 94 MB sau 4 lần tìm, 86 MB khi đã đóng.
 Trung tâm điều khiển mở (PC, 30/12/2026): 78 MB, trang âm thanh cũng vậy; lúc nghỉ 65 MB, đều gồm cả tiến trình canh giữ.
+Sau khi người dùng thử hai bảng clipboard và emoji (PC, 31/12/2026, gồm tiến trình canh giữ): lúc nghỉ 72 MB, cao nhất từ lúc chạy 93 MB (không rõ lúc đó đang mở bảng nào).
 Hai thanh thử trên một màn hình (`two.ps1`, `--still`, 24/12/2026): 86 MB so với 79 MB của một thanh; mở Start 92 MB, sau vài menu 98 MB. Màn hình thứ hai thật còn thêm ảnh nền của nó: đo lại khi có.
 Tìm tệp (`find.ps1`, PC, 28/12/2026, thanh / mở Start / sau 4 lần tìm, chưa kể 2 MB của tiến trình canh giữ): 74 / 80 / 87 MB, bản 1.3.11 là 81 / 88 / 91 MB. Giả lập 150 % trên PC: 83 / 95 / 103 MB, bản 1.3.11
 là 133 / 141 / 145 MB. Laptop thật (Intel, 150 %) chưa đo. Riêng phần tìm tệp giữ chưa tới 8 MB; phần còn lại chủ yếu là đồ họa.

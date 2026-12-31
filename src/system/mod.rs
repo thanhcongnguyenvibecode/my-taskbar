@@ -3,13 +3,16 @@
 pub mod apps;
 pub mod autostart;
 pub mod brightness;
+pub mod caret;
 pub mod choices;
+pub mod clips;
 pub mod controls;
 pub mod drop;
 pub mod find;
 pub mod hang;
 pub mod icons;
 pub mod index;
+pub mod insert;
 pub mod print;
 pub mod project;
 pub mod screenshot;

@@ -69,6 +69,11 @@ impl Fonts {
         Ok(Fonts { all, dw: dw.clone(), done: Default::default() })
     }
 
+    /// Keep no text that was shown.
+    pub fn forget(&self) {
+        self.done.borrow_mut().clear();
+    }
+
     fn layout(&self, t: &str, font: Font, align: Align, wrap: bool, r: &D2D_RECT_F) -> Result<IDWriteTextLayout> {
         let quarters = |v: f32| (v.max(0.0) * 4.0).round() as i32;
         let key = Text { text: t.into(), font, align, wrap, size: (quarters(r.right - r.left), quarters(r.bottom - r.top)) };
@@ -181,6 +186,12 @@ impl Ui<'_> {
         self.text(t, font, Align::Left, r);
     }
 
+    /// Text from the top left, on as many lines as fit. Emoji have no colours in it: those cost Direct2D megabytes.
+    pub fn lines(&self, t: &str, r: D2D_RECT_F) {
+        self.ink(0.95);
+        self.write(t, Font::Body, Align::Left, true, r);
+    }
+
     fn write(&self, t: &str, font: Font, align: Align, wrap: bool, r: D2D_RECT_F) {
         if let Ok(l) = self.fonts.layout(t, font, align, wrap, &r) {
             unsafe { self.c.DrawTextLayout(Vector2 { X: r.left, Y: r.top }, &l, self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP) };
@@ -196,6 +207,11 @@ impl Ui<'_> {
 
     pub fn image(&self, b: &ID2D1Bitmap, r: D2D_RECT_F) {
         unsafe { self.c.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, None, None) };
+    }
+
+    /// The part `from` of `b`, pixel by pixel if `r` is as large.
+    pub fn part(&self, b: &ID2D1Bitmap, from: D2D_RECT_F, r: D2D_RECT_F) {
+        unsafe { self.c.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, Some(&from), None) };
     }
 
     /// A picture with round corners, filling `r`.

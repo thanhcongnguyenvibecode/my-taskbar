@@ -4,6 +4,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
 use crate::system::apps::Ident;
+use crate::system::insert::What;
 
 /// Apps are named by identity: their position may change while a menu is open.
 #[derive(Clone)]
@@ -39,6 +40,11 @@ pub enum Action {
     ToggleBarPin(String, String, String),
     /// An app of the Start panel, and what the shell is to do with it.
     Verb(String, String),
+    /// Into the app that was in use.
+    Insert(What),
+    /// These panels take the place of the one that asks.
+    Clips,
+    Emoji,
     Lock,
     Sleep,
     /// What to ask of shutdown.exe.

@@ -22,6 +22,11 @@ const NOBODY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 const NUMBER: VIRTUAL_KEY = VIRTUAL_KEY(0x97);
 /// Ids of the hotkeys that report one of these; the second with Shift.
 pub const NUMBER_HOTKEYS: [i32; 2] = [3, 4];
+/// The same for Windows+V and for Windows+. (or ;), which show the clipboard and the emoji.
+const CLIPS: VIRTUAL_KEY = VIRTUAL_KEY(0x98);
+const EMOJI: VIRTUAL_KEY = VIRTUAL_KEY(0x99);
+pub const CLIPS_HOTKEY: i32 = 5;
+pub const EMOJI_HOTKEY: i32 = 6;
 /// Another one, that does nothing at all.
 const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xFF);
 /// Posted to the bar: Windows+the key in wparam was pressed and has not reached Windows. `pass_on` lets it.
@@ -35,6 +40,8 @@ static ALONE: AtomicBool = AtomicBool::new(false);
 static BAR: AtomicIsize = AtomicIsize::new(0);
 /// Windows+1 to 9 are ours: Windows goes by its own taskbar, which has another order.
 static COUNTS: AtomicBool = AtomicBool::new(false);
+/// So are those of `panel_for`.
+static PANELS: AtomicBool = AtomicBool::new(false);
 /// The apps asked for, from 0, and whether a new window is wanted.
 static NUMBERS: Mutex<VecDeque<(usize, bool)>> = Mutex::new(VecDeque::new());
 /// Something is being dragged that Esc puts back.
@@ -56,11 +63,11 @@ pub fn enable(on: bool) {
     ON.store(on, SeqCst);
 }
 
-fn event(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+pub fn event(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, dwExtraInfo: OURS, ..Default::default() } } }
 }
 
-fn send(all: &[INPUT]) -> bool {
+pub fn send(all: &[INPUT]) -> bool {
     unsafe { SendInput(all, size_of::<INPUT>() as i32) == all.len() as u32 }
 }
 
@@ -86,6 +93,16 @@ fn counts(key: VIRTUAL_KEY, held: impl Fn(VIRTUAL_KEY) -> bool) -> Option<(usize
     ((held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU)).then(|| (n as usize, held(VK_SHIFT)))
 }
 
+/// Which of our hotkeys stands for this key, with the Windows key held.
+fn panel_for(key: VIRTUAL_KEY, held: impl Fn(VIRTUAL_KEY) -> bool) -> Option<VIRTUAL_KEY> {
+    let ours = match key {
+        VK_V => CLIPS,
+        VK_OEM_PERIOD | VK_OEM_1 => EMOJI,
+        _ => return None,
+    };
+    ((held(VK_LWIN) || held(VK_RWIN)) && ![VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(held)).then_some(ours)
+}
+
 pub fn start(bar: HWND) {
     BAR.store(bar.0 as isize, SeqCst);
     // Without the hotkey Windows' own Start is better than none.
@@ -94,6 +111,8 @@ pub fn start(bar: HWND) {
     }
     let ours = NUMBER_HOTKEYS.into_iter().zip([MOD_WIN, MOD_WIN | MOD_SHIFT]).all(|(id, with)| unsafe { RegisterHotKey(Some(bar), id, with | MOD_NOREPEAT, NUMBER.0 as u32) }.is_ok());
     COUNTS.store(ours, SeqCst);
+    let ours = [(CLIPS_HOTKEY, CLIPS), (EMOJI_HOTKEY, EMOJI)].into_iter().all(|(id, key)| unsafe { RegisterHotKey(Some(bar), id, MOD_WIN | MOD_NOREPEAT, key.0 as u32) }.is_ok());
+    PANELS.store(ours, SeqCst);
     // On a thread of its own: every key on the PC waits for this hook.
     std::thread::spawn(|| unsafe {
         let Ok(_hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0) else { return };
@@ -148,6 +167,10 @@ extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 TAKEN.store(key.0, SeqCst);
                 send(&[event(NUMBER, Default::default()), event(NUMBER, KEYEVENTF_KEYUP)]);
                 return LRESULT(1);
+            } else if let Some(panel) = panel_for(key, held).filter(|_| down && ON.load(SeqCst) && PANELS.load(SeqCst)) {
+                TAKEN.store(key.0, SeqCst);
+                send(&[event(panel, Default::default()), event(panel, KEYEVENTF_KEYUP)]);
+                return LRESULT(1);
             } else if down && ON.load(SeqCst) && sweeps(key, held) && PostMessageW(Some(HWND(BAR.load(SeqCst) as _)), WM_SWEEP, WPARAM(key.0 as usize), LPARAM(0)).is_ok() {
                 TAKEN.store(key.0, SeqCst);
                 // To Windows the Windows key would now be pressed alone, which opens its Start.
@@ -177,6 +200,13 @@ mod tests {
         assert_eq!((with(VK_1, &[VK_LWIN]), with(VK_9, &[VK_RWIN, VK_SHIFT])), (Some((0, false)), Some((8, true))));
         assert_eq!((with(VK_1, &[]), with(VK_0, &[VK_LWIN]), with(VK_A, &[VK_LWIN])), (None, None, None));
         assert_eq!((with(VK_1, &[VK_LWIN, VK_CONTROL]), with(VK_1, &[VK_LWIN, VK_MENU])), (None, None));
+    }
+
+    #[test]
+    fn panels_with_the_windows_key() {
+        let with = |key, down: &[VIRTUAL_KEY]| panel_for(key, |k| down.contains(&k));
+        assert_eq!((with(VK_V, &[VK_LWIN]), with(VK_OEM_PERIOD, &[VK_RWIN]), with(VK_OEM_1, &[VK_LWIN])), (Some(CLIPS), Some(EMOJI), Some(EMOJI)));
+        assert_eq!((with(VK_V, &[VK_CONTROL]), with(VK_V, &[VK_LWIN, VK_SHIFT]), with(VK_OEM_PERIOD, &[]), with(VK_E, &[VK_LWIN])), (None, None, None, None));
     }
 
     #[test]

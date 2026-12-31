@@ -118,6 +118,13 @@ impl Bars {
                 self.others(i).for_each(Bar::close_panel);
                 return self.all[i].toggle_start();
             }
+            WM_HOTKEY if [winkey::CLIPS_HOTKEY, winkey::EMOJI_HOTKEY].contains(&(e.w.0 as i32)) => {
+                // On the screen with the app that is typed into.
+                let mon = unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST) };
+                let i = self.all.iter().position(|b| b.mon == mon && b.visible).unwrap_or_else(|| self.in_use());
+                self.others(i).for_each(Bar::close_panel);
+                return self.all[i].toggle_insert(if e.w.0 as i32 == winkey::CLIPS_HOTKEY { super::CLIPS } else { super::EMOJI });
+            }
             WM_HOTKEY if winkey::NUMBER_HOTKEYS.contains(&(e.w.0 as i32)) => {
                 let i = self.in_use();
                 if let Some((n, new)) = winkey::number() {
