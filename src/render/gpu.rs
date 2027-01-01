@@ -21,6 +21,7 @@ use windows::Win32::System::Threading::CreateEventW;
 use windows::core::*;
 
 use super::capture::{Bg, Capture, Shared};
+use super::tone::Tone;
 use crate::system::print::Print;
 
 /// Without the driver's own worker threads: they cost some 20 MB per device and one pass has nothing for them to do.
@@ -35,6 +36,7 @@ pub struct Glass {
     pub opt: [f32; 4],
     pub tint: [f32; 4],
     pub cur: [f32; 4],
+    pub parts: [[f32; 4]; 4],
 }
 
 /// What draws. Bars on screens of the same adapter share one: each costs some 20 MB.
@@ -64,13 +66,13 @@ pub struct Gpu {
     device: Rc<Device>,
     shared: Arc<Shared>,
     backdrop: RefCell<Option<Backdrop>>,
-    /// Screen y from which the picture is one colour, see `extend`.
+    /// Screen y from which the picture is plain, see `extend`.
     fold: Cell<Fold>,
     /// Version of the picture left behind by `slow`.
     stale: Cell<Option<u64>>,
 }
 
-type Fold = Option<(i32, [f32; 3])>;
+type Fold = Option<(i32, Tone)>;
 
 /// The captured picture on the drawing device, with the mip chain the blur needs.
 struct Backdrop {
@@ -306,7 +308,7 @@ impl Gpu {
         }
     }
 
-    /// Screen rect to keep captured (what the glass can see), and the row whose colour `tone` is to tell.
+    /// Screen rect to keep captured (what the glass can see), and the row whose colours `tone` is to tell.
     pub fn watch(&self, rect: RECT, edge: Option<i32>) {
         let mut w = self.shared.wanted.lock().unwrap();
         w.rect = rect;
@@ -334,8 +336,8 @@ impl Gpu {
         self.stale.get().is_some() && self.stale.get() == self.version()
     }
 
-    /// The colour windows have just above the row given to `watch`, RGB.
-    pub fn tone(&self) -> Option<[u8; 3]> {
+    /// The colours windows have just above the row given to `watch`.
+    pub fn tone(&self) -> Option<Tone> {
         *self.shared.tone.lock().unwrap()
     }
 
@@ -362,7 +364,7 @@ impl Gpu {
         self.shared.bg.lock().unwrap().as_ref().is_some_and(|b| b.rect.left <= r.left && b.rect.top <= r.top && b.rect.right >= r.right && b.rect.bottom >= r.bottom)
     }
 
-    /// Below a screen row the glass sees this colour in place of what is there: the strip below large windows, which
+    /// Below a screen row the glass sees these colours in place of what is there: the strip below large windows, which
     /// is not in the picture.
     pub fn extend(&self, fold: Fold) {
         self.fold.set(fold);
@@ -396,12 +398,12 @@ impl Gpu {
             if h.of.version != bg.version || h.fold != self.fold.get() {
                 (h.of.version, h.fold) = (bg.version, self.fold.get());
                 self.ctx.CopySubresourceRegion(&h.tex, 0, 0, 0, 0, &h.opened, 0, None);
-                if let Some((y, [r, g, b])) = h.fold {
+                if let Some((y, tone)) = h.fold {
                     let (right, bottom) = ((bg.rect.right - bg.rect.left) / 2, (bg.rect.bottom - bg.rect.top) / 2);
                     // Also over the window's own border line.
                     let below = RECT { left: 0, top: ((y - bg.rect.top) / 2 - 2).max(0), right, bottom };
                     if below.top < bottom {
-                        self.ctx.cast::<ID3D11DeviceContext1>()?.ClearView(&h.rtv, &[r, g, b, 1.0], Some(&[below]));
+                        self.fill(&h.rtv, below, &tone, |x| (x - bg.rect.left) / 2)?;
                     }
                 }
                 self.ctx.GenerateMips(&h.srv);
@@ -487,15 +489,28 @@ impl Gpu {
         }
     }
 
-    /// One frame of nothing but a colour. Does not wait for the monitor.
-    pub fn plain(&self, to: &mut Surface, size: (u32, u32), [r, g, b]: [f32; 3]) -> Result<()> {
+    /// One frame of nothing but `tone`, for a window whose left edge is at column `left`. Does not wait for the monitor.
+    pub fn plain(&self, to: &mut Surface, size: (u32, u32), left: i32, tone: &Tone) -> Result<()> {
         self.fit(to, size)?;
-        unsafe {
-            if let Some(rtv) = &to.rtv {
-                self.ctx.ClearRenderTargetView(rtv, &[r, g, b, 1.0]);
-            }
-            to.swap.Present(0, DXGI_PRESENT(0)).ok()
+        if let Some(rtv) = &to.rtv {
+            self.fill(rtv, RECT { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 }, tone, |x| x - left)?;
         }
+        unsafe { to.swap.Present(0, DXGI_PRESENT(0)).ok() }
+    }
+
+    /// Fill `r` with `tone`. `column`: where a column of the screen is in there.
+    fn fill(&self, rtv: &ID3D11RenderTargetView, r: RECT, tone: &Tone, column: impl Fn(i32) -> i32) -> Result<()> {
+        let c: ID3D11DeviceContext1 = self.ctx.cast()?;
+        let mut left = r.left;
+        for p in tone {
+            let right = if p.right == i32::MAX { r.right } else { column(p.right).clamp(left, r.right) };
+            if right > left {
+                let [red, green, blue] = p.colour;
+                unsafe { c.ClearView(rtv, &[red, green, blue, 1.0], Some(&[RECT { left, right, ..r }])) };
+            }
+            left = right;
+        }
+        Ok(())
     }
 
     /// One frame of pictures on their way into an icon (`genie` in the shader). Does not wait for the monitor.

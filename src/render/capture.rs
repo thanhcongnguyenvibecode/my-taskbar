@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::*;
 
 use super::gpu::release_unused;
+use super::tone::{self, Tone};
 use crate::system::screenshot;
 
 /// Posted to the bar when the backdrop changed.
@@ -49,7 +50,7 @@ pub struct Bg {
 #[derive(Default)]
 pub struct Wanted {
     pub rect: RECT,
-    /// Screen row at which large windows end: their colour just above it goes to `Shared::tone`.
+    /// Screen row at which large windows end: their colours just above it go to `Shared::tone`.
     pub edge: Option<i32>,
     /// Nothing shows the picture: leave it as it is, and look at `edge` only, now and then.
     pub slow: bool,
@@ -68,8 +69,8 @@ pub struct Shared {
     pub posted: AtomicBool,
     /// Where the picture changed since somebody asked, on the screen.
     pub changed: Mutex<RECT>,
-    /// The colour most of the row above `Wanted::edge` has, RGB.
-    pub tone: Mutex<Option<[u8; 3]>>,
+    /// The colours of the row above `Wanted::edge`.
+    pub tone: Mutex<Option<Tone>>,
 }
 
 pub struct Capture {
@@ -225,8 +226,8 @@ impl Capture {
         }
     }
 
-    /// The colour of the picture `src` just above screen row `y`. `row`: kept from call to call.
-    fn tone(&self, src: &ID3D11Texture2D, row: &mut Option<ID3D11Texture2D>, y: i32) -> Result<[u8; 3]> {
+    /// The colours of the picture `src` just above screen row `y`. `row`: kept from call to call.
+    fn tone(&self, src: &ID3D11Texture2D, row: &mut Option<ID3D11Texture2D>, y: i32) -> Result<Tone> {
         unsafe {
             let o = self.output.GetDesc()?.DesktopCoordinates;
             let (width, at) = ((o.right - o.left) as u32, (y - ABOVE_EDGE - o.top).max(0) as u32);
@@ -249,7 +250,7 @@ impl Capture {
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             self.settle();
             self.ctx.Map(&*row, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-            let tone = most(std::slice::from_raw_parts(map.pData as *const u8, width as usize * 4));
+            let tone = tone::of(std::slice::from_raw_parts(map.pData as *const u8, width as usize * 4), o.left);
             self.ctx.Unmap(&*row, 0);
             Ok(tone)
         }
@@ -311,19 +312,6 @@ impl Capture {
     }
 }
 
-/// The most frequent colour of BGRA pixels, as RGB. Not the average: under a dark page with a bright picture in it, that
-/// would be a grey found nowhere.
-fn most(px: &[u8]) -> [u8; 3] {
-    // Similar colours count as one: 16 steps per channel. Each has its count, then the sums of its channels.
-    let mut all = vec![[0u32; 4]; 1 << 12];
-    for p in px.chunks_exact(4) {
-        let c = &mut all[(p[2] as usize >> 4) << 8 | (p[1] as usize >> 4) << 4 | p[0] as usize >> 4];
-        *c = [c[0] + 1, c[1] + p[2] as u32, c[2] + p[1] as u32, c[3] + p[0] as u32];
-    }
-    let [n, r, g, b] = all.into_iter().max_by_key(|c| c[0]).unwrap_or_default();
-    [r, g, b].map(|v| (v / n.max(1)) as u8)
-}
-
 pub fn union(a: RECT, b: RECT) -> RECT {
     RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
 }
@@ -364,13 +352,6 @@ fn touches(d: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO, buf: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_page_gives_the_tone_not_the_picture_in_it() {
-        let row: Vec<u8> = (0..100).flat_map(|x| if (30..70).contains(&x) { [255, 255, 255 - x, 255] } else { [38, 37, 36, 255] }).collect();
-        assert_eq!(most(&row), [36, 37, 38]);
-        assert_eq!(most(&[]), [0; 3]);
-    }
 
     #[test]
     fn difference_is_placed_on_the_screen() {

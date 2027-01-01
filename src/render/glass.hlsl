@@ -5,6 +5,7 @@ cbuffer C : register(b0) {
     float4 opt;   // corner radius, dpi scale, has backdrop, blur factor
     float4 tint;  // rgb, amount
     float4 cur;   // cursor.xy, glow amount, 1 = colours as they are
+    float4 parts[4]; // for `genie` only
 };
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
@@ -70,7 +71,8 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
 
 // A window's picture pulled into its icon: pill = the open window and bg = the icon, both left, top, right, bottom;
 // opt = how far its top edge, its bottom edge and the bend are, 0..1, and the row above which nothing is drawn;
-// tint.x = the row down to which the strip below it flies along (0: there is none), tint.yzw = the colour of that;
+// tint.x = the row down to which the strip below it flies along (0: there is none);
+// parts = the colours of that from left to right, w = where each ends, as a share of the width;
 // cur.x = how far the picture has faded, 0..1. The strip does not.
 SamplerState fine : register(s1);
 
@@ -84,7 +86,7 @@ float4 genie(float4 pos : SV_Position) : SV_Target {
     float cover = saturate(a / fwidth(a) + 0.5) * saturate(b / fwidth(b) + 0.5) * saturate(pos.y - top + 0.5) * saturate(end - pos.y + 0.5) * saturate(pos.y - opt.w + 0.5);
     float2 at = float2(a / (r - l), (pos.y - top) / max(bottom - top, 0.01));
     float3 c = tex.Sample(fine, at).rgb;
-    if (tint.x > 0 && pos.y > bottom) c = tint.yzw;
+    if (tint.x > 0 && pos.y > bottom) c = (at.x < parts[0].w ? parts[0] : at.x < parts[1].w ? parts[1] : at.x < parts[2].w ? parts[2] : parts[3]).rgb;
     else cover *= 1 - cur.x;
     return float4(c, 1) * cover;
 }

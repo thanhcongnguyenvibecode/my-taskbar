@@ -28,6 +28,7 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
+- Dải lấp nhiều màu: mới thử phần tìm màu, bằng ảnh chụp thật của người dùng; chưa thấy trên thanh thật, kể cả lúc cửa sổ bay (`parts` trong `glass.hlsl`).
 - Bấm icon của app nhiều cửa sổ thì hiện bảng xem trước (1.3.9): chưa thử tự động trên thanh thật.
 - Xem trước cửa sổ: hơn 8 cửa sổ; cửa sổ chạy quyền quản trị. Người dùng thấy lần hiện đầu hơi chậm, nhưng chấp nhận (24/12/2026).
 - Thanh trên màn hình phụ: mới thử bằng cách chia đôi một màn hình (`two.ps1`). Chưa thử màn hình thật: cắm / rút, khác tỉ lệ, màn hình bên trái (tọa độ âm), laptop hai card.
@@ -37,7 +38,7 @@ Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa mà
 - Ảnh xem trước trong thông báo của Snipping Tool thật (mới thử bằng thông báo giả lập). Thông báo Zalo thật đã đúng (24/12/2026).
 - Kéo tệp thật vào Illustrator (mới xác nhận Illustrator 2022 nhận tệp ảnh).
 - Bấm các công tắc Wi-Fi, Bluetooth, máy bay, phát Wi-Fi: mới xác nhận đọc đúng trạng thái. **Đừng tự bấm khi thử, sẽ mất mạng.**
-- "Mạng dây"; theme sáng với giao diện mới; dải lấp với hai cửa sổ cạnh nhau.
+- "Mạng dây"; theme sáng với giao diện mới.
 - Windows 10, máy khác, màn hình ngoài, đổi độ phân giải, sleep / resume, Explorer khởi động lại, tự chạy sau khi đăng nhập thật.
 
 **Giới hạn đã biết**
@@ -90,8 +91,8 @@ và nếu bật tắt được thì thêm `Command` + `State` trong `system/cont
 - Icon ứng dụng đọc ở luồng khác (`apps::load_icons`): một icon có thể mất 80 ms. Vài khung 30-70 ms ở lần chạy đầu của một exe mới là driver biên dịch shader.
 - Đã thử, không đáng: giảm lấy mẫu ở viền kính (bớt ~10 % GPU khi rê chuột), đổi bộ lọc vẽ icon (không đổi).
 - Cửa sổ rộng hết màn hình bay cùng dải lấp bên dưới (`ground` trong `flight.rs`); hình chỉ được bỏ khi dải thật đã hiện được 60 ms (`SETTLE`), nếu không hình nền lộ ra một khung.
-- Dải lấp là **một màu phẳng**, không phản chiếu: bản phản chiếu chạy sau nội dung đang cuộn nên trông như lag. Màu là màu gặp nhiều nhất ở hàng điểm ảnh
-  ngay trên mép (`most` trong `capture.rs`), chỉ đổi khi đã đứng yên 250 ms, hoặc ngay khi cửa sổ khác lên thay (`strip.rs`). Kính của thanh thấy cùng màu đó
+- Dải lấp là **màu phẳng**, tối đa 4 phần cạnh nhau (`render/tone.rs`: cửa sổ chia đôi, khung bên của một cửa sổ), không phản chiếu: bản phản chiếu chạy sau nội dung đang cuộn nên trông như lag. Màu là màu gặp nhiều nhất ở hàng điểm ảnh
+  ngay trên mép (`most` trong `tone.rs`), chỉ đổi khi đã đứng yên 250 ms, hoặc ngay khi cửa sổ khác lên thay (`strip.rs`). Kính của thanh thấy cùng màu đó
   (`Gpu::extend`), nên cuộn trang không làm thanh vẽ lại; lúc đó chỉ hàng điểm ảnh kia được đọc, 10 lần mỗi giây (`Gpu::slow`, `Bar::attend`).
   Ảnh nền vì vậy cũ đi: tới khi có ảnh mới, kính thấy màu của dải (`Gpu::stale`), không thấy ảnh cũ.
 - Dải nhớ màu của từng cửa sổ (`Strip::known`): chờ chụp được màu mới thì mỗi lần thu nhỏ / mở lại dải nháy màu cũ khoảng 0,2 giây. Trong lúc cửa sổ bay,

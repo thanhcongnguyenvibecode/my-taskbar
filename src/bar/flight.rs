@@ -23,6 +23,7 @@ use windows::core::*;
 
 use super::union;
 use crate::render::gpu::{Glass, Gpu, Picture, Surface};
+use crate::render::tone::{Part, Tone};
 use crate::system::apps::cloaked;
 use crate::system::print::Print;
 use crate::window::{self, above, topmost};
@@ -68,8 +69,8 @@ struct Flight {
     open: RECT,
     /// It stands on the strip along the edge of the screen, which then flies with it: down to this row.
     ground: Option<i32>,
-    /// The colour of that strip.
-    tone: [f32; 3],
+    /// The colours of that strip.
+    tone: Tone,
     /// 0 at the window, 1 in the icon.
     t: f32,
     stage: Stage,
@@ -99,14 +100,14 @@ pub struct Flights {
     area: RECT,
     /// The edge of the screen that the strip fills below large windows, if it does now.
     pub ground: Option<RECT>,
-    /// The colour it has there now.
-    pub tone: [f32; 3],
+    /// The colours it has there now.
+    pub tone: Tone,
     /// Icons on screen, by window.
     icons: HashMap<isize, RECT>,
     now: Vec<Flight>,
-    /// Pictures of minimized windows, where those were, and the colour of the strip below. The last one, the likeliest to
+    /// Pictures of minimized windows, where those were, and the colours of the strip below. The last one, the likeliest to
     /// come back, is as sharp as it was taken; the others are made smaller.
-    kept: Vec<(HWND, Picture, RECT, [f32; 3], bool)>,
+    kept: Vec<(HWND, Picture, RECT, Tone, bool)>,
     /// Windows that come and go at once, below others that fly.
     quiet: Vec<HWND>,
     last: Instant,
@@ -204,11 +205,11 @@ impl Flights {
     /// Pictures fly behind the window `bar`.
     pub fn new(bar: HWND) -> Result<Flights> {
         let sky = window::create(WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP)?;
-        Ok(Flights { sky, bar, surface: None, area: RECT::default(), ground: None, tone: [0.0; 3], icons: HashMap::new(), now: vec![], kept: vec![], quiet: vec![], last: Instant::now(), bare: Instant::now() })
+        Ok(Flights { sky, bar, surface: None, area: RECT::default(), ground: None, tone: Tone::default(), icons: HashMap::new(), now: vec![], kept: vec![], quiet: vec![], last: Instant::now(), bare: Instant::now() })
     }
 
     /// Put `picture` over the place of `h`, or into its icon. `false`: nothing flies.
-    fn start(&mut self, gpu: &Gpu, h: HWND, picture: Picture, open: RECT, tone: [f32; 3], up: bool) -> bool {
+    fn start(&mut self, gpu: &Gpu, h: HWND, picture: Picture, open: RECT, tone: Tone, up: bool) -> bool {
         // Programs run as administrator do not let this one change them: they keep the animation of Windows.
         let Some(icon) = self.icons.get(&(h.0 as isize)).filter(|_| native_animation(h, false)) else { return false };
         let first = self.now.is_empty();
@@ -379,7 +380,9 @@ impl Flights {
                     None => 0.0,
                 };
                 let ground = f.ground.filter(|_| bar.is_none()).map_or(0.0, row);
-                Some((&f.picture, Glass { pill: local(&f.open), bg: local(icon), opt: [top, bottom, bend, from], tint: [ground, f.tone[0], f.tone[1], f.tone[2]], cur: [f.gone, 0.0, 0.0, 0.0], ..Default::default() }))
+                let share = |x: i32| (x as f32 - f.open.left as f32) / (f.open.right - f.open.left) as f32;
+                let parts = f.tone.map(|Part { right, colour: [r, g, b] }| [r, g, b, share(right)]);
+                Some((&f.picture, Glass { pill: local(&f.open), bg: local(icon), opt: [top, bottom, bend, from], tint: [ground, 0.0, 0.0, 0.0], parts, cur: [f.gone, 0.0, 0.0, 0.0] }))
             })
             .collect()
     }
