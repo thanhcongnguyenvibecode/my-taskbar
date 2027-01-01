@@ -11,7 +11,7 @@ Taskbar liquid glass kiểu macOS cho Windows, viết bằng Rust, thay thế ta
 - Kiến trúc rõ ràng, dễ mở rộng; ít mã, ít thư viện (chỉ các crate `windows*`, thêm `winresource` lúc build).
 - Không để người dùng rơi vào cảnh không có taskbar nào.
 
-## Trạng thái (31/12/2026, bản 1.6.0)
+## Trạng thái (01/01/2027, bản 1.6.1)
 
 Đã xong: thanh, khay hệ thống, lịch, trung tâm điều khiển, menu, thông báo kính, kéo thả tệp, dải lấp dưới cửa sổ lớn, bảng Start, cài đặt / gỡ,
 cập nhật OTA. Bộ cài: `dist\MyTaskbar-Setup.exe`.
@@ -28,7 +28,7 @@ Mới ở 1.3.1: bảng Start bằng kính, bố cục như Start của Windows 
 Nút Start và phím Win (nhấn riêng) đều mở bảng này, ở giữa màn hình. Ctrl+Esc vẫn mở Start gốc.
 
 **Chưa kiểm chứng**
-- Dải lấp nhiều màu: đã thấy trên thanh thật (`--still`, 1920x1080, 01/01/2027) với cửa sổ thử ba khung, hai cửa sổ chia đôi, thu nhỏ / mở lại. Ứng dụng thật, lúc cuộn trang và laptop 150 % thì chưa.
+- Dải lấp nhiều màu (1.6.1): đã thấy trên thanh thật (`--still`, 1920x1080, 01/01/2027) với cửa sổ thử ba khung, hai cửa sổ chia đôi, thu nhỏ / mở lại. Ứng dụng thật, lúc cuộn trang và laptop 150 % thì chưa.
 - Bảng clipboard (Win+V) và emoji (Win+.) (1.6.0): người dùng đã thử trên PC, báo ổn (31/12/2026), không nói rõ với ứng dụng nào. Chưa thấy tệp emoji vừa dùng được ghi, nên chưa chắc đã chọn emoji nào. `insert.ps1` đã viết nhưng chưa chạy. Laptop 150 % thì chưa.
 - Trang Wi-Fi (1.6.0): PC không có Wi-Fi, mới thử bằng mạng giả trong test và ảnh vẽ. Trên laptop chưa thử gì: đọc danh sách, vào mạng đã lưu, mạng mới, sai mật khẩu, ngắt, quyền Vị trí.
 - Trang Chiếu và Chế độ nguồn trong trung tâm điều khiển (1.5.1): mới đọc trạng thái trên PC một màn hình, gói nguồn High performance; chưa đổi chế độ chiếu hay chế độ nguồn thật. **Đừng tự bấm Chiếu khi thử: màn hình có thể tắt.**
