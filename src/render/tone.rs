@@ -83,7 +83,19 @@ fn cut(px: &[u8], least: usize) -> Option<usize> {
     let k = (least..=n.checked_sub(least)?).rev().max_by_key(|k| first[*k] + last[n - k])?;
     // A side full of pictures has no colour to speak of, and something small at the edge is no side.
     let plain = first[k] >= (k * 2 / 5).max(least) && last[n - k] >= ((n - k) * 2 / 5).max(least);
-    (plain && differ(most(&px[..k * 4]), most(&px[k * 4..]))).then_some(k)
+    let (a, b) = (most(&px[..k * 4]), most(&px[k * 4..]));
+    if !plain || !differ(a, b) {
+        return None;
+    }
+    // A shadow on one side is another colour to `bin`, and `k` may be at its start. The edge is where the pixels stop being
+    // closer to one colour than to the other.
+    let mut lead = 0;
+    let leads = px.chunks_exact(4).map(|p| {
+        let c = [p[2], p[1], p[0]].map(|v| v as f32 / 255.0);
+        lead += if apart(c, a) < apart(c, b) { 1 } else { -1 };
+        lead
+    });
+    (1..).zip(leads).filter(|(k, _)| (least..=n - least).contains(k)).max_by_key(|(_, lead)| *lead).map(|(k, _)| k)
 }
 
 /// The most frequent colour. Not the average: under a dark page with a bright picture in it, that would be a grey found
@@ -137,6 +149,14 @@ mod tests {
         assert_eq!(seen(&row(&[(15, DARK), (70, WHITE), (15, DARK)])), (vec![-85, -15], vec![36, 255, 36]));
         // Something small on one of them does not matter.
         assert_eq!(seen(&row(&[(10, DARK), (5, WHITE), (25, DARK), (30, WHITE), (6, GREY), (24, WHITE)])), (vec![-60], vec![36, 255]));
+    }
+
+    #[test]
+    fn a_shadow_does_not_move_the_edge() {
+        // One step darker, and already another bin.
+        let (dark, shade) = ([36, 33, 32, 255], [35, 32, 31, 255]);
+        assert_eq!(seen(&row(&[(38, dark), (12, shade), (50, WHITE)])).0, vec![-50]);
+        assert_eq!(seen(&row(&[(50, dark), (12, [235, 235, 235, 255]), (38, WHITE)])).0, vec![-50]);
     }
 
     #[test]
