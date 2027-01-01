@@ -1,8 +1,13 @@
 //! What Windows offers for an app on a right click, asked of the shell itself: so it is the same as in Windows' own Start
 //! menu, uninstalling included, and the shell carries it out too. Asking takes some 100 ms: not for the main thread.
 
+use std::collections::{BTreeMap, VecDeque};
+use std::io::Read;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
@@ -13,13 +18,14 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 use super::apps::{APPS_FOLDER, item_name, shell_item};
+use super::icons::{ALONE, end_with_us};
 
 /// Posted to the bar when there is an `answer`.
 pub const WM_VERBS: u32 = WM_APP + 11;
 /// Recent files of an app.
 const RECENT: usize = 5;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Options {
     pub launch: String,
     /// Empty for Store apps.
@@ -30,24 +36,114 @@ pub struct Options {
     pub recent: Vec<(String, String)>,
 }
 
-static ANSWER: Mutex<Option<Options>> = Mutex::new(None);
+static ANSWERS: Mutex<VecDeque<Options>> = Mutex::new(VecDeque::new());
 
+/// The next one, for each `WM_VERBS`.
 pub fn answer() -> Option<Options> {
-    ANSWER.lock().unwrap().take()
+    ANSWERS.lock().unwrap().pop_front()
+}
+
+fn tell(bar: isize, o: Options) {
+    ANSWERS.lock().unwrap().push_back(o);
+    let _ = unsafe { PostMessageW(Some(HWND(bar as _)), WM_VERBS, WPARAM(0), LPARAM(0)) };
+}
+
+/// Answers to `ask_soon`, by `launch`, while the Start panel is open.
+static KNOWN: Mutex<BTreeMap<String, Options>> = Mutex::new(BTreeMap::new());
+/// Counts what `ask_soon` was asked.
+static LATEST: AtomicUsize = AtomicUsize::new(0);
+
+pub fn forget() {
+    KNOWN.lock().unwrap().clear();
+}
+
+/// The same as `ask` for something that is only looked at, perhaps on the way to something else: not before that has lasted
+/// a moment, and only the last one is answered. `app`: not a file, about which there is nothing to ask.
+pub fn ask_soon(bar: HWND, launch: String, app: bool) {
+    let (bar, turn) = (bar.0 as isize, LATEST.fetch_add(1, SeqCst) + 1);
+    let known = KNOWN.lock().unwrap().get(&launch).cloned();
+    if let Some(o) = known.or_else(|| (!app).then(|| Options { launch: launch.clone(), ..Default::default() })) {
+        return tell(bar, o);
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        if LATEST.load(SeqCst) != turn {
+            return;
+        }
+        let o = options(launch);
+        KNOWN.lock().unwrap().insert(o.launch.clone(), o.clone());
+        if LATEST.load(SeqCst) == turn {
+            tell(bar, o);
+        }
+    });
+}
+
+/// What the helper is started with; after it the app.
+pub const FLAG: &str = "--verbs";
+/// Something in the shell hangs.
+const ANSWER: Duration = Duration::from_secs(3);
+
+/// The helper: what can be done with `launch` goes out, a line for each.
+pub fn serve(launch: &str) {
+    print!("{}", write(&look(launch.into())));
+}
+
+fn write(o: &Options) -> String {
+    let plain = |t: &str| t.replace(['\t', '\n', '\r'], " ");
+    let line = |kind: &str, (a, b): &(String, String)| format!("{kind}\t{}\t{}\n", plain(a), plain(b));
+    let exe = format!("exe\t{}\t\n", o.exe);
+    std::iter::once(exe).chain(o.verbs.iter().map(|v| line("verb", v))).chain(o.recent.iter().map(|r| line("recent", r))).collect()
+}
+
+fn read(launch: String, text: &str) -> Options {
+    let mut o = Options { launch, ..Default::default() };
+    for l in text.lines() {
+        match l.split('\t').collect::<Vec<_>>()[..] {
+            ["exe", exe, _] => o.exe = exe.into(),
+            ["verb", a, b] => o.verbs.push((a.into(), b.into())),
+            ["recent", a, b] => o.recent.push((a.into(), b.into())),
+            _ => {}
+        }
+    }
+    o
+}
+
+/// Asks in a process of its own: the shell loads the extensions of all kinds of programs for this, and keeps them.
+fn options(launch: String) -> Options {
+    let _alone = ALONE.lock().unwrap();
+    // The tests are another program.
+    let Some(exe) = std::env::current_exe().ok().filter(|_| !cfg!(test)) else { return look(launch) };
+    let child = Command::new(exe).args([FLAG, &launch]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = child else { return look(launch) };
+    end_with_us(&child);
+    let since = Instant::now();
+    // What it writes is far less than a pipe holds.
+    while matches!(child.try_wait(), Ok(None)) {
+        if since.elapsed() > ANSWER {
+            let _ = child.kill();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut text = String::new();
+    let _ = child.stdout.take().map(|mut o| o.read_to_string(&mut text));
+    read(launch, &text)
+}
+
+fn look(launch: String) -> Options {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let exe = target(&launch).unwrap_or_default();
+        let verbs = Shell::of(&launch).map(|s| s.verbs()).unwrap_or_default();
+        let recent = recent(&launch).unwrap_or_default();
+        CoUninitialize();
+        Options { launch, exe, verbs, recent }
+    }
 }
 
 /// Find out what can be done with the app `launch`.
 pub fn ask(bar: HWND, launch: String) {
     let bar = bar.0 as isize;
-    std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let exe = target(&launch).unwrap_or_default();
-        let verbs = Shell::of(&launch).map(|s| s.verbs()).unwrap_or_default();
-        let recent = recent(&launch).unwrap_or_default();
-        *ANSWER.lock().unwrap() = Some(Options { launch, exe, verbs, recent });
-        let _ = PostMessageW(Some(HWND(bar as _)), WM_VERBS, WPARAM(0), LPARAM(0));
-        CoUninitialize();
-    });
+    std::thread::spawn(move || tell(bar, options(launch)));
 }
 
 /// Only the files that an app on the bar has opened lately. The answer has `name` as its `launch`. `ids`: what the shell may
@@ -57,8 +153,7 @@ pub fn ask_recent(bar: HWND, name: String, ids: Vec<String>) {
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let recent = ids.iter().filter_map(|id| files_of(id)).find(|f| !f.is_empty()).unwrap_or_default();
-        *ANSWER.lock().unwrap() = Some(Options { launch: name, recent, ..Default::default() });
-        let _ = PostMessageW(Some(HWND(bar as _)), WM_VERBS, WPARAM(0), LPARAM(0));
+        tell(bar, Options { launch: name, recent, ..Default::default() });
         CoUninitialize();
     });
 }
@@ -141,7 +236,8 @@ impl Shell {
     }
 }
 
-fn target(launch: &str) -> Option<String> {
+/// The program behind an app of the Start menu, if it is not from the Store.
+pub fn target(launch: &str) -> Option<String> {
     unsafe {
         let p = shell_item::<IShellItem2>(launch).ok()?.GetString(&PKEY_Link_TargetParsingPath).ok()?;
         let path = p.to_string().ok();
@@ -217,5 +313,13 @@ mod tests {
         assert!(["runas", "openfilelocation"].iter().all(|w| verbs.iter().any(|v| v.0 == *w)), "{verbs:?}");
         assert!(target(&shell).unwrap().to_lowercase().ends_with(r"\powershell.exe"));
         assert!(recent(&shell).is_some());
+    }
+
+    #[test]
+    fn through_the_pipe() {
+        let o = Options { launch: "x".into(), exe: r"C:\Thư mục\a.exe".into(), verbs: vec![("runas".into(), "Run\tas".into())], recent: vec![("Báo cáo".into(), r"D:\b.docx".into())] };
+        let back = read("x".into(), &write(&o));
+        assert_eq!((back.exe, back.verbs, back.recent), (o.exe, vec![("runas".into(), "Run as".into())], o.recent));
+        assert!(read("x".into(), "").verbs.is_empty(), "it was ended");
     }
 }

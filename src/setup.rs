@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 use crate::system::{autostart, taskbar};
-use crate::window::CLASS;
+use crate::window::{CLASS, keep_on_top};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const UNINSTALL: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\My Taskbar");
@@ -32,8 +32,22 @@ fn shortcut() -> std::result::Result<PathBuf, String> {
     folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\My Taskbar.lnk")
 }
 
-fn ask(text: String) -> bool {
-    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("My Taskbar"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES }
+/// Above everything, or it would go unseen: Windows does not always let us come to the front.
+pub fn ask(text: String) -> bool {
+    // For a program started by Explorer `MB_TOPMOST` changes nothing, see `keep_on_top`.
+    std::thread::spawn(|| {
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(50));
+            let mut pid = 0;
+            if let Ok(h) = unsafe { FindWindowW(w!("#32770"), w!("My Taskbar")) } {
+                unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+                if pid == std::process::id() {
+                    keep_on_top(h);
+                }
+            }
+        }
+    });
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("My Taskbar"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST) == IDYES }
 }
 
 /// Start a program that must outlive this one, whatever closes us.

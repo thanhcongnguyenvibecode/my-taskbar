@@ -5,7 +5,7 @@
 //! Windows' own notifications, and little windows some apps draw themselves (`SELF_DRAWN`). Whatever cannot be read
 //! is made visible again at once: a notification in the wrong style is better than none.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -18,7 +18,8 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
-use super::apps::{class, exe_of, installed};
+use super::apps::{Ident, class, exe_of, installed, pin_of};
+use super::verbs::target;
 use super::print::Print;
 use super::tray::Image;
 
@@ -39,6 +40,8 @@ pub struct Toast {
     pub verbs: Vec<String>,
     /// The app's Start menu entry, if it has one: for its icon.
     pub launch: Option<String>,
+    /// Whose it is, to find it on the bar.
+    pub id: Ident,
     /// The large picture above the text, such as the screenshot just taken.
     pub picture: Option<Arc<Image>>,
     index: usize,
@@ -286,7 +289,7 @@ fn watch(h: HWND, kind: Kind) -> Result<()> {
         cache.SetTreeFilter(&uia.RawViewCondition()?)?;
         let all = uia.CreateTrueCondition()?;
         let (send, receive) = channel();
-        let started = Instant::now();
+        let (started, exe) = (Instant::now(), exe_of(h));
         let mut seen = false;
         let mut have: Vec<Read> = vec![];
         let mut previews = vec![];
@@ -302,7 +305,9 @@ fn watch(h: HWND, kind: Kind) -> Result<()> {
                     Kind::SelfDrawn(name) => {
                         // Only the page itself, not the frame around it.
                         let page = items.iter().find(|e| e.CachedAutomationId().is_ok_and(|id| id == "RootWebArea"));
-                        read_self_drawn(&page.and_then(|p| below(p).ok()).unwrap_or_default(), name, &send)
+                        let mut read = read_self_drawn(&page.and_then(|p| below(p).ok()).unwrap_or_default(), name, &send);
+                        read.iter_mut().for_each(|r| r.toast.id = pin_of(name, r.toast.launch.as_deref().unwrap_or_default(), &exe).id);
+                        read
                     }
                 };
             }
@@ -361,6 +366,13 @@ fn act(h: HWND, have: &[Read], receive: &Receiver<(usize, Press)>, ms: u64) -> b
     true
 }
 
+/// The app a notification of Windows is from. It only gives its name.
+fn owner(t: &Toast) -> Ident {
+    static KNOWN: LazyLock<Mutex<HashMap<String, Ident>>> = LazyLock::new(Default::default);
+    let Some(launch) = &t.launch else { return Ident::default() };
+    KNOWN.lock().unwrap().entry(launch.clone()).or_insert_with(|| pin_of(&t.app, launch, &target(launch).unwrap_or_default()).id).clone()
+}
+
 /// Elements in reading order; each notification is a "...ToastView" followed by its parts, which carry fixed ids.
 fn read_windows(items: &[IUIAutomationElement], send: &Sender<(usize, Press)>) -> Vec<Read> {
     let mut out: Vec<Read> = vec![];
@@ -370,7 +382,7 @@ fn read_windows(items: &[IUIAutomationElement], send: &Sender<(usize, Press)>) -
         // Some versions of Windows number the parts: "Title2".
         let id = id.trim_end_matches(|c: char| c.is_ascii_digit());
         if id.ends_with("ToastView") {
-            let toast = Toast { app: String::new(), title: String::new(), body: String::new(), verbs: vec![], launch: None, picture: None, index: out.len(), press: send.clone() };
+            let toast = Toast { app: String::new(), title: String::new(), body: String::new(), verbs: vec![], launch: None, id: Ident::default(), picture: None, index: out.len(), press: send.clone() };
             out.push(Read { toast, open: e.clone(), verbs: vec![], dismiss: None, hero: None });
             continue;
         }
@@ -396,6 +408,7 @@ fn read_windows(items: &[IUIAutomationElement], send: &Sender<(usize, Press)>) -
             r.toast.verbs.clear();
         }
         r.toast.launch = installed(&r.toast.app);
+        r.toast.id = owner(&r.toast);
     }
     out.retain(|r| !r.toast.title.is_empty() || !r.toast.body.is_empty());
     out
@@ -415,7 +428,7 @@ fn read_self_drawn(items: &[IUIAutomationElement], app: &str, send: &Sender<(usi
     let texts = if texts.len() > 1 && texts[0].0.eq_ignore_ascii_case(app) { &texts[1..] } else { &texts[..] };
     let Some((title, open)) = texts.first() else { return vec![] };
     let body = texts[1..].iter().fold(String::new(), |b, t| join(&b, &t.0));
-    let toast = Toast { app: app.into(), title: title.clone(), body, verbs: vec![], launch: installed(app), picture: None, index: 0, press: send.clone() };
+    let toast = Toast { app: app.into(), title: title.clone(), body, verbs: vec![], launch: installed(app), id: Ident::default(), picture: None, index: 0, press: send.clone() };
     vec![Read { toast, open: (*open).clone(), verbs: vec![], dismiss: None, hero: None }]
 }
 

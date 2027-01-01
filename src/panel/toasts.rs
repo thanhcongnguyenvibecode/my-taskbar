@@ -4,6 +4,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::DirectWrite::IDWriteFactory;
 
 use super::{Outcome, View};
+use crate::bar::action::Action;
 use crate::render::ui::{Align, Font, Fonts, Ui, rect, text_height};
 use crate::system::toasts::{Press, Toast};
 
@@ -118,6 +119,8 @@ impl View for Toasts {
                 CLOSE => Press::Dismiss,
                 n => Press::Verb((n - VERB) as usize),
             });
+            // Whatever was done with it, the user knows about it now.
+            return Outcome::Ask(Action::Seen(c.toast.id.clone()));
         }
         Outcome::Keep
     }

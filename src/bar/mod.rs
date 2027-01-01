@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -25,6 +25,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
@@ -33,24 +34,34 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 use crate::panel::calendar::Calendar;
+use crate::panel::clips::Clips;
 use crate::panel::control::Control;
+use crate::panel::emoji::{self, Emoji};
 use crate::panel::menu::{Item, Menu};
 use crate::panel::preview::Preview;
 use crate::panel::start::{self, Start};
 use crate::panel::toasts::Toasts;
+use crate::panel::tray::Tray;
 use crate::panel::{Panel, Place, View};
 use crate::render::capture::{WM_BACKDROP, union};
-use crate::render::gpu::{Glass, Gpu, Surface};
+use crate::render::gpu::{GLIDE, Glass, Gpu, Surface};
+use crate::render::signs::WM_SIGNS;
 use crate::render::ui::{Fonts, Ui, light_theme};
 use crate::system::apps::{self, App, Icon, Ident, WM_ICONS};
-use crate::system::controls::WM_CONTROLS;
-use crate::system::drop::{self, WM_DRAG};
+use crate::system::brightness;
+use crate::system::caret;
+use crate::system::clips::WM_CLIPS;
+use crate::system::controls::{WM_CONTROLS, power};
+use crate::system::drop::{self, WM_DRAG, WM_GIVEN};
 use crate::system::screenshot::{self, WM_SHOT};
+use crate::system::find::WM_FOUND;
+use crate::system::insert;
+use crate::system::speaker::{self, Speaker, WM_SPEAKER};
 use crate::system::start::{self as entries, WM_ENTRIES};
 use crate::system::toasts::{self, WM_TOASTS};
 use crate::system::tray::{self, WM_TRAY};
 use crate::system::verbs::{self, Options, WM_VERBS};
-use crate::system::{autostart, open, open_with, press, taskbar, warn, winkey};
+use crate::system::{autostart, open, open_with, playing, press, taskbar, warn, winkey};
 use crate::update::WM_UPDATE;
 use crate::window::{self, Event};
 use action::Action;
@@ -72,9 +83,19 @@ const TIMER_VERBS: usize = 8;
 /// The mouse has rested on an app long enough to show its windows / has left both for long enough to hide them.
 const TIMER_PEEK: usize = 9;
 const TIMER_UNPEEK: usize = 10;
+/// A file is being dragged out of the panel.
+const TIMER_GIVE: usize = 11;
+/// While something fills the screen: is the mouse at the edge? And after it: the bar has slid out of sight.
+const TIMER_EDGE: usize = 12;
+const TIMER_GONE: usize = 13;
+/// The mouse has to stay at the edge for this long to call the bar, and away from it for that long to send it off.
+const CALL: Duration = Duration::from_millis(180);
+const LEAVE: Duration = Duration::from_millis(400);
 /// Above the strip the bar's glass sees its colour already this far up, dip: what scrolls there must not flicker in the
 /// bar's upper rim. Tooltips are higher.
 const CALM: f32 = 20.0;
+/// How far to drag the button of the control centre from silence to the loudest, dip.
+const LOUDEST: f32 = 200.0;
 
 // Which panel is open, so that a second click on its button closes it.
 const CALENDAR: u32 = 1;
@@ -84,6 +105,9 @@ const TOASTS: u32 = 4;
 const START: u32 = 5;
 const POPUP: u32 = 6;
 const PREVIEW: u32 = 7;
+const TRAY: u32 = 8;
+const CLIPS: u32 = 9;
+const EMOJI: u32 = 10;
 
 /// What a bar wants done that may concern the one on another screen.
 enum Cross {
@@ -93,10 +117,35 @@ enum Cross {
     /// A window's picture is almost back in its place, in this layer of pictures.
     Back(HWND, HWND),
     Desktop,
+    /// An app has a notification / the user has seen to it.
+    Told(Ident),
+    Seen(Ident),
     /// The pins were changed.
     Pins,
     /// The taskbar of Windows came or went.
     Layout,
+}
+
+/// The button of the control centre, held down: a click, until it moves far enough to be about the volume.
+struct Held {
+    /// Where on the screen it began, and how loud it was.
+    from: i32,
+    level: f32,
+    moved: bool,
+}
+
+/// An app's icon with the left button down on it: a click, until it moves far enough to be put elsewhere.
+struct Carry {
+    id: Ident,
+    /// Where on the screen it began.
+    from: POINT,
+    moved: bool,
+    /// How far from the middle of the icon the mouse has it.
+    grip: f32,
+    /// The middle of the icon now, from the pill's left edge.
+    at: f32,
+    /// The order until then.
+    before: Vec<Ident>,
 }
 
 pub struct Bar {
@@ -116,6 +165,8 @@ pub struct Bar {
     popup: Panel,
     /// The app a menu was asked for, and where, until the shell has answered.
     asked: Option<(String, POINT)>,
+    /// What the shell said about the app chosen in the Start panel.
+    offered: Option<Options>,
     /// The same for a menu of an app on the bar: its identity, and where its icon is.
     asked_here: Option<(Ident, i32)>,
     /// The windows of the app under the mouse.
@@ -140,20 +191,34 @@ pub struct Bar {
     /// For the bar in px, for panels in dip.
     fonts: Option<Fonts>,
     panel_fonts: Fonts,
+    /// Where somebody was typing when the clipboard or the emoji were asked for.
+    typed_at: RECT,
     monitor: RECT,
     s: f32,
     light: bool,
     apps: Vec<App>,
     idents: apps::Idents,
     flashing: HashSet<isize>,
-    /// Tray icons on the bar now, with their bitmap once drawn.
+    /// The tray icon that is on the bar, if any, with its bitmap once drawn.
     tray: Vec<(tray::Icon, Option<ID2D1Bitmap>)>,
-    /// There are more tray icons than the one that always shows / they show too.
+    /// There are others, for the panel.
     overflow: bool,
-    expanded: bool,
     double: bool,
     /// Something is being dragged over the bar; with files in it.
     drag: Option<bool>,
+    /// The volume. Only on the main screen.
+    speaker: Option<Speaker>,
+    /// That button is held down.
+    held: Option<Held>,
+    carry: Option<Carry>,
+    /// What was held is back in its place, but the button is still down: letting it go is no click.
+    spent: bool,
+    /// Apps with a notification since they were last in front.
+    unread: Vec<Ident>,
+    /// The notifications shown last, by app, title and text.
+    told: Vec<(String, String, String)>,
+    /// Wheel movement short of a notch: touchpads send many small ones.
+    turn: i32,
     foreground: HWND,
     base: Vec<Slot>,
     width: f32,
@@ -174,6 +239,11 @@ pub struct Bar {
     last: Instant,
     tip: Option<(Kind, String)>,
     visible: bool,
+    /// Something fills the screen, such as a film: the bar is only there while `called`, and nothing else of ours is.
+    full: bool,
+    called: bool,
+    /// Since when the mouse is where that is about to change.
+    edge: Option<Instant>,
     dirty: bool,
 }
 
@@ -224,6 +294,7 @@ impl Bar {
                 panel,
                 popup,
                 asked: None,
+                offered: None,
                 asked_here: None,
                 preview,
                 peek: None,
@@ -239,6 +310,7 @@ impl Bar {
                 surface: None,
                 wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
                 panel_fonts: Fonts::new(&dw, 1.0)?,
+                typed_at: RECT::default(),
                 dw,
                 fonts: None,
                 monitor: RECT::default(),
@@ -249,9 +321,15 @@ impl Bar {
                 flashing: HashSet::new(),
                 tray: vec![],
                 overflow: false,
-                expanded: false,
                 double: false,
                 drag: None,
+                speaker: None,
+                held: None,
+                carry: None,
+                spent: false,
+                unread: vec![],
+                told: vec![],
+                turn: 0,
                 foreground: HWND::default(),
                 base: vec![],
                 width: 0.0,
@@ -267,6 +345,9 @@ impl Bar {
                 last: Instant::now(),
                 tip: None,
                 visible: true,
+                full: false,
+                called: false,
+                edge: None,
                 dirty: true,
             })
         }
@@ -288,6 +369,7 @@ impl Bar {
             toasts::start(self.input);
             crate::update::start(self.input);
             winkey::start(self.input);
+            self.speaker = Some(Speaker::start(self.input));
         }
         arm_minute(self.input);
         Ok(())
@@ -325,17 +407,18 @@ impl Bar {
     }
 
     fn animating(&self) -> bool {
-        self.visible && (self.flights.active() || self.strip.turning() || self.amount != self.wave() || self.heat != self.hot.is_some() as u8 as f32 || self.apps.iter().any(|a| a.bounce.is_some()))
+        self.visible && (self.flights.active() || self.strip.turning() || self.amount != self.wave() || self.heat != self.hot.is_some() as u8 as f32 || self.apps.iter().any(|a| a.bounce.is_some() || a.shift != 0.0))
     }
 
     /// Icons rise only while the mouse is among them: over the small buttons they would crowd what is being aimed at.
     fn wave(&self) -> f32 {
         let end = self.shown.iter().find(|s| s.kind == Kind::Sep).map_or(0.0, |s| s.x);
-        (self.hover && self.mouse.0 - self.left < end) as u8 as f32
+        (self.hover && self.carried().is_none() && self.mouse.0 - self.left < end) as u8 as f32
     }
 
     fn slots(&self, s: f32) -> (Vec<Slot>, f32) {
-        slots(self.apps.len(), self.overflow, self.tray.len(), self.main, s)
+        let status = if power().is_some() { SPEAKER + BATTERY } else { SPEAKER };
+        slots(self.apps.len(), self.overflow, self.tray.len(), self.main.then_some(status), s)
     }
 
     fn drop_bitmaps(&mut self) {
@@ -344,16 +427,12 @@ impl Bar {
     }
 
     fn tray_changed(&mut self) {
-        let mut all = tray::icons();
-        let kept = tray::kept(&all);
-        let overflow = all.len() > kept.is_some() as usize;
-        if !self.expanded {
-            all = kept.map(|k| all.swap_remove(k)).into_iter().collect();
-        }
+        let (kept, others) = tray::split();
+        let overflow = !others.is_empty();
         let mut old = std::mem::take(&mut self.tray);
         let before = (old.len(), self.overflow);
         let mut redraw = false;
-        self.tray = all
+        self.tray = kept
             .into_iter()
             .map(|i| {
                 // Same picture: keep the bitmap. Apps update tooltips far more often than icons.
@@ -367,6 +446,14 @@ impl Bar {
             self.layout();
         }
         self.dirty |= redraw;
+        if self.panel.owner() == Some(TRAY) {
+            self.panel.refresh();
+            if !overflow {
+                self.close_panel();
+            } else if self.panel.outgrown() {
+                self.open_tray();
+            }
+        }
     }
 
     /// (Re)build everything that depends on the display: monitor, scale, device.
@@ -396,6 +483,9 @@ impl Bar {
             self.refresh();
             self.layout();
             self.show_toasts();
+        }
+        if self.main {
+            brightness::look(Duration::from_secs(2));
         }
         Ok(())
     }
@@ -489,7 +579,7 @@ impl Bar {
         let _ = unsafe { GetMonitorInfoW(self.mon, &mut info) };
         let (m, edge) = (info.rcMonitor, info.rcWork.bottom);
         // Only the edge this bar stands in for the Windows taskbar on.
-        self.flights.ground = (self.visible && taskbar::hidden() && edge < m.bottom).then_some(RECT { top: edge, ..m });
+        self.flights.ground = (!self.full && taskbar::hidden() && edge < m.bottom).then_some(RECT { top: edge, ..m });
         let behind = self.flights.ground.and_then(|_| apps::cover_bottom(&m, edge));
         let on = behind.is_some();
         if self.strip.place(on.then_some(RECT { top: edge, ..m }), behind.unwrap_or_default()) {
@@ -520,11 +610,30 @@ impl Bar {
             screenshot::show();
         }
         self.flashing.remove(&(fg.0 as isize));
+        let front = self.apps.iter().find(|a| a.windows.contains(&fg)).map(|a| a.id.clone());
+        self.unread.retain(|id| Some(id) != front.as_ref());
+        if self.carry.as_ref().is_some_and(|c| !self.apps.iter().any(|a| a.id == c.id)) {
+            self.put_down(false);
+        }
         // With the focus on another screen, what is in front on this one counts.
-        let here = fg.is_invalid() || unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) } == self.mon;
-        let visible = !if here { Some(fg) } else { apps::front_on(self.mon) }.is_some_and(|h| self.fullscreen(h));
+        // So it does with a panel of ours.
+        let here = other && (fg.is_invalid() || unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) } == self.mon);
+        let full = if here { Some(fg) } else { apps::front_on(self.mon) }.is_some_and(|h| self.fullscreen(h));
+        if full != self.full {
+            (self.full, self.called, self.edge) = (full, false, None);
+            if full {
+                unsafe { SetTimer(Some(self.input), TIMER_EDGE, 90, None) };
+            } else {
+                let _ = unsafe { KillTimer(Some(self.input), TIMER_EDGE) };
+            }
+            if self.main {
+                toasts::enable(!full);
+            }
+        }
+        let visible = !full || self.called;
         if visible != self.visible {
             self.visible = visible;
+            self.put_down(false);
             self.close_panel();
             self.close_preview();
             self.banner.close();
@@ -532,9 +641,6 @@ impl Bar {
                 self.flights.clear().into_iter().for_each(raise);
             }
             self.show(visible);
-            if self.main {
-                toasts::enable(visible);
-            }
         }
         if self.apps.len() != count {
             self.layout();
@@ -545,6 +651,10 @@ impl Bar {
     }
 
     fn show(&self, on: bool) {
+        if let (Some(g), Some(s)) = (&self.gpu, &self.surface) {
+            let _ = unsafe { KillTimer(Some(self.input), TIMER_GONE) };
+            let _ = g.stand(s);
+        }
         let cmd = if on { SW_SHOWNOACTIVATE } else { SW_HIDE };
         unsafe {
             let _ = ShowWindow(self.view, cmd);
@@ -556,6 +666,72 @@ impl Bar {
         if let Some(g) = &self.gpu {
             g.pause(!on);
         }
+    }
+
+    /// Something fills the screen: see whether the mouse calls the bar, or is done with it.
+    fn watch_edge(&mut self) {
+        let p = cursor();
+        if self.called {
+            let mut r = RECT::default();
+            let _ = unsafe { GetWindowRect(self.input, &mut r) };
+            let near = (24.0 * self.s) as i32;
+            let r = RECT { left: r.left - near, top: r.top - near, right: r.right + near, bottom: r.bottom };
+            let open = [&self.panel, &self.popup, &self.preview].iter().any(|p| p.owner().is_some());
+            if open || self.pressed() || self.drag.is_some() || unsafe { PtInRect(&r, p) }.as_bool() {
+                self.edge = None;
+            } else if self.edge.get_or_insert_with(Instant::now).elapsed() >= LEAVE {
+                self.send_off();
+            }
+            return;
+        }
+        let near = (80.0 * self.s) as i32;
+        let (l, r) = (self.win.left + self.left as i32, self.win.left + (self.left + self.width) as i32);
+        let held = [VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
+        if calls((p.x, p.y), self.monitor.bottom, (l - near, r + near)) && !held && !playing() {
+            if self.edge.is_none() {
+                // The glass has seen nothing for a while: by the time the bar comes it has.
+                if let Some(g) = &self.gpu {
+                    g.pause(false);
+                    g.look_again();
+                }
+            }
+            if self.edge.get_or_insert_with(Instant::now).elapsed() >= CALL {
+                self.call_out();
+            }
+        } else if self.edge.take().is_some()
+            && let Some(g) = &self.gpu
+        {
+            g.pause(true);
+        }
+    }
+
+    /// Slide up over what fills the screen. Only the bar: the strip along the edge stays away.
+    fn call_out(&mut self) {
+        (self.called, self.visible, self.edge) = (true, true, None);
+        self.place_input();
+        self.draw(false);
+        self.show(true);
+        if let (Some(g), Some(s)) = (&self.gpu, &self.surface) {
+            let _ = g.appear(s, (BAR + MARGIN) * self.s);
+        }
+        self.keep_on_top();
+        self.dirty = true;
+    }
+
+    /// Slide back down.
+    fn send_off(&mut self) {
+        (self.called, self.visible, self.edge) = (false, false, None);
+        self.set_hover(false);
+        // What is below gets the mouse at once.
+        let _ = unsafe { ShowWindow(self.input, SW_HIDE) };
+        if self.main {
+            winkey::enable(false);
+        }
+        if let (Some(g), Some(s)) = (&self.gpu, &self.surface) {
+            g.pause(true);
+            let _ = g.leave(s, (BAR + MARGIN) * self.s);
+        }
+        unsafe { SetTimer(Some(self.input), TIMER_GONE, GLIDE.as_millis() as u32 + 20, None) };
     }
 
     fn fullscreen(&self, h: HWND) -> bool {
@@ -582,13 +758,157 @@ impl Bar {
         self.dirty = true;
     }
 
-    fn mouse_move(&mut self, e: &Event) {
+    fn on_screen(&self, e: &Event) -> POINT {
         let mut p = e.point();
+        let _ = unsafe { ClientToScreen(self.input, &mut p) };
+        p
+    }
+
+    fn mouse_move(&mut self, e: &Event) {
+        let p = self.on_screen(e);
         unsafe {
-            let _ = ClientToScreen(self.input, &mut p);
             let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.input, dwHoverTime: 0 });
         }
         self.point(p);
+    }
+
+    /// The left button went down on the button of the control centre.
+    fn hold_volume(&mut self) {
+        if let Some((level, _)) = self.speaker.as_ref().and_then(Speaker::now) {
+            self.held = Some(Held { from: cursor().x, level, moved: false });
+            unsafe { SetCapture(self.input) };
+        }
+    }
+
+    fn drag_volume(&mut self, x: i32) {
+        let (Some(h), Some(v)) = (&mut self.held, &self.speaker) else { return };
+        let Some(to) = speaker::dragged(h.level, (x - h.from) as f32, LOUDEST * self.s) else { return };
+        v.set(to);
+        if !std::mem::replace(&mut h.moved, true) {
+            self.close_panel();
+            self.close_preview();
+            self.tell_volume();
+        }
+    }
+
+    /// The left button is down on something that can be moved.
+    fn pressed(&self) -> bool {
+        self.held.is_some() || self.carry.is_some()
+    }
+
+    /// The left button went down on app `i`.
+    fn pick_up(&mut self, i: usize, from: POINT) {
+        let Some(a) = self.apps.get(i) else { return };
+        self.carry = Some(Carry { id: a.id.clone(), from, moved: false, grip: 0.0, at: 0.0, before: self.apps.iter().map(|a| a.id.clone()).collect() });
+        unsafe { SetCapture(self.input) };
+    }
+
+    /// The app that is being moved.
+    fn carried(&self) -> Option<usize> {
+        let c = self.carry.as_ref().filter(|c| c.moved)?;
+        self.apps.iter().position(|a| a.id == c.id)
+    }
+
+    /// The mouse moved with an app in its hand. Returns `false` while that is still a click.
+    fn move_app(&mut self, p: POINT) -> bool {
+        let s = self.s;
+        let x = (p.x - self.win.left) as f32 - self.left;
+        let Some(c) = &mut self.carry else { return false };
+        if !c.moved {
+            if ((p.x - c.from.x) as f32).hypot((p.y - c.from.y) as f32) < 6.0 * s {
+                return false;
+            }
+            c.moved = true;
+            // Where it is drawn now: icons under the mouse are larger and not in their place.
+            let now = self.apps.iter().position(|a| a.id == c.id).and_then(|i| self.shown.iter().find(|s| s.kind == Kind::App(i)));
+            let from = (c.from.x - self.win.left) as f32 - self.left;
+            c.grip = now.map_or(0.0, |s| from - s.x - s.w / 2.0).clamp(-CELL / 2.0 * s, CELL / 2.0 * s);
+            winkey::watch_escape(true);
+            self.close_panel();
+            self.close_preview();
+            (self.tip, self.hot) = (None, None);
+        }
+        let Some(c) = &mut self.carry else { return false };
+        let Some((at, to)) = place_of(&self.base, x - c.grip) else { return true };
+        c.at = at;
+        (self.mouse, self.dirty) = ((x + self.left, self.mouse.1), true);
+        if let Some(now) = self.carried().filter(|now| *now != to) {
+            self.reorder(|apps| {
+                let a = apps.remove(now);
+                apps.insert(to, a);
+            });
+        }
+        true
+    }
+
+    /// Change the order of the apps; they slide to their new places.
+    fn reorder(&mut self, how: impl FnOnce(&mut Vec<App>)) {
+        let was: Vec<Ident> = self.apps.iter().map(|a| a.id.clone()).collect();
+        how(&mut self.apps);
+        for (i, a) in self.apps.iter_mut().enumerate() {
+            if let Some(old) = was.iter().position(|id| *id == a.id) {
+                a.shift += (old as f32 - i as f32) * CELL * self.s;
+            }
+        }
+        (self.last, self.dirty) = (Instant::now(), true);
+    }
+
+    /// Let go of the app that is being moved. `stay`: where it is now, not where it came from.
+    fn put_down(&mut self, stay: bool) {
+        let now = self.carried();
+        let Some(c) = self.carry.take() else { return };
+        winkey::watch_escape(false);
+        let _ = unsafe { ReleaseCapture() };
+        if !c.moved {
+            return;
+        }
+        if !stay {
+            self.spent = true;
+            self.reorder(|apps| apps.sort_by_key(|a| c.before.iter().position(|id| *id == a.id).unwrap_or(usize::MAX)));
+        }
+        // It slides the rest of the way.
+        if let Some(i) = self.apps.iter().position(|a| a.id == c.id)
+            && let Some(slot) = self.base.iter().find(|s| s.kind == Kind::App(i))
+            && now.is_some()
+        {
+            self.apps[i].shift = c.at - slot.x - slot.w / 2.0;
+        }
+        let pins = |all: &mut dyn Iterator<Item = &Ident>| all.filter(|id| self.apps.iter().any(|a| a.pinned && a.id == **id)).cloned().collect::<Vec<_>>();
+        if pins(&mut c.before.iter()) != pins(&mut self.apps.iter().map(|a| &a.id)) {
+            self.save_pins();
+        }
+        (self.last, self.dirty) = (Instant::now(), true);
+    }
+
+    /// The left button was let go. Returns whether that was a click.
+    fn let_go(&mut self) -> bool {
+        let moved = self.held.take().is_some_and(|h| h.moved) || self.carried().is_some();
+        self.put_down(true);
+        let _ = unsafe { ReleaseCapture() };
+        let p = cursor();
+        let inside = unsafe { WindowFromPoint(p) } == self.input;
+        if inside {
+            if moved {
+                self.point(p);
+            }
+            let _ = unsafe { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.input, dwHoverTime: 0 }) };
+        } else {
+            self.set_hover(false);
+        }
+        inside && !moved
+    }
+
+    /// The volume changed: with the mouse on its button, say how loud it is.
+    fn tell_volume(&mut self) {
+        self.dirty = true;
+        if self.hover && self.hit() == Some(Kind::Status) && self.panel.owner().is_none() {
+            let text = match self.speaker.as_ref().and_then(Speaker::now) {
+                None => "Không có loa".into(),
+                Some((_, true)) => "Đang tắt tiếng".into(),
+                Some((v, _)) => format!("Âm lượng {}%", (v * 100.0).round()),
+            };
+            self.tip = Some((Kind::Status, text));
+        }
     }
 
     /// Something is dragged to `at`, or away.
@@ -752,7 +1072,7 @@ impl Bar {
                 a.windows.first().map(|h| apps::title(*h)).filter(|t| !t.is_empty()).unwrap_or(a.name.clone())
             }
             Kind::Tray(i) => self.tray.get(i).map(|t| t.0.tip.clone()).filter(|t| !t.is_empty())?,
-            Kind::Chevron => if self.expanded { "Thu gọn khay" } else { "Hiện icon ẩn" }.into(),
+            Kind::Chevron => "Icon ẩn".into(),
             Kind::Start => "Start".into(),
             Kind::Status => "Trung tâm điều khiển".into(),
             Kind::Clock => "Lịch".into(),
@@ -780,16 +1100,19 @@ impl Bar {
                     icon.click(button, double && button == WM_LBUTTONUP);
                 }
             }
-            (Some(Kind::Chevron), WM_LBUTTONUP) => {
-                self.expanded ^= true;
-                self.tip = None;
+            (Some(Kind::Chevron), WM_LBUTTONUP) if open != Some(TRAY) => {
                 tray::reload_promoted();
                 self.tray_changed();
+                self.open_tray();
             }
             (Some(Kind::Start), WM_LBUTTONUP) if open != Some(START) => self.open_start(),
             (Some(Kind::Start), WM_RBUTTONUP) => press(&[VK_LWIN, VK_X]),
-            (Some(Kind::Status), WM_LBUTTONUP) if open != Some(CONTROL) => self.open(Box::new(Control::new(self.input)), CONTROL),
+            (Some(Kind::Status), WM_LBUTTONUP) if open != Some(CONTROL) => {
+                let icons = self.apps.iter().filter_map(|a| if let Icon::Known(Some(b)) = &a.icon { Some((a.id.exe.clone(), b.clone())) } else { None }).collect();
+                self.open(Box::new(Control::new(self.input, icons)), CONTROL)
+            },
             (Some(Kind::Clock), WM_LBUTTONUP) if open != Some(CALENDAR) => self.open(Box::new(Calendar::new()), CALENDAR),
+            (Some(Kind::Status), WM_MBUTTONUP) => self.speaker.iter().for_each(Speaker::mute),
             (Some(Kind::App(i)), WM_LBUTTONUP) => self.activate(i),
             (Some(Kind::App(i)), WM_MBUTTONUP) => self.launch(i),
             (Some(Kind::App(i)), WM_RBUTTONUP) => {
@@ -804,6 +1127,12 @@ impl Bar {
         }
     }
 
+    fn open_tray(&mut self) {
+        let Some(at) = self.shown.iter().find(|s| s.kind == Kind::Chevron) else { return };
+        let x = self.win.left + (self.left + at.x + at.w / 2.0) as i32;
+        self.open_at(x, false, Box::new(Tray::new(self.s)), TRAY);
+    }
+
     fn toggle_start(&mut self) {
         let open = self.panel.owner();
         self.close_panel();
@@ -812,10 +1141,33 @@ impl Bar {
         }
     }
 
+    /// The clipboard or the emoji, next to where somebody is typing.
+    fn toggle_insert(&mut self, owner: u32) {
+        let open = self.panel.owner();
+        if !matches!(open, Some(CLIPS | EMOJI)) {
+            // Asked while that app still has the focus.
+            self.typed_at = caret::find();
+        }
+        self.close_panel();
+        if open != Some(owner) {
+            self.show_insert(owner);
+        }
+    }
+
+    /// The same where the other one was.
+    fn show_insert(&mut self, owner: u32) {
+        self.close_preview();
+        let view: Box<dyn View> = if owner == CLIPS { Box::new(Clips::new(self.input, self.s)) } else { Box::new(Emoji::new(self.input, self.s)) };
+        let area = RECT { bottom: self.win.top + (ABOVE * self.s) as i32, ..self.monitor };
+        self.open_in(area, Place::Near(self.typed_at), view, owner);
+    }
+
     fn open_start(&mut self) {
         self.close_preview();
         entries::refresh(self.input, self.start_px());
-        self.open_at(self.middle(), true, Box::new(Start::new()), START);
+        verbs::forget();
+        self.offered = None;
+        self.open_at(self.middle(), true, Box::new(Start::new(self.input, self.start_px(), (start::PHOTO * self.s).ceil() as i32)), START);
     }
 
     /// Size of the icons in the Start panel.
@@ -851,38 +1203,55 @@ impl Bar {
     fn open_app_menu(&mut self, o: Options) {
         let _ = unsafe { KillTimer(Some(self.input), TIMER_VERBS) };
         let Some((launch, at)) = self.asked.take() else { return };
-        let lists = entries::lists();
-        let Some(e) = lists.all.iter().find(|e| e.launch == launch) else { return self.close_popup() };
-        let mut rows: Vec<_> = o.recent.into_iter().map(|(name, path)| {
-            let what = if o.exe.is_empty() { Action::Open(path) } else { Action::OpenWith(o.exe.clone(), format!("\"{path}\"")) };
-            Item::Row("\u{E8A5}", name, what)
-        }).collect();
+        let Some([others, pins, recent, last]) = self.rows_for(&o) else { return self.close_popup() };
+        let mut rows = recent;
         if !rows.is_empty() {
             rows.push(Item::Line);
         }
-        rows.push(Item::Row("\u{E8A7}", "Mở".into(), Action::Open(launch.clone())));
+        rows.push(Item::Row("\u{E8A7}", "Mở".into(), Action::Open(launch)));
+        rows.extend(others);
+        for more in [pins, last].into_iter().filter(|m| !m.is_empty()) {
+            rows.push(Item::Line);
+            rows.extend(more);
+        }
+        self.open_popup(Menu(rows), at);
+    }
+
+    /// What can be done with an app of the Start panel besides opening it: with the shell's help, pins, files it opened
+    /// lately, removing it. `None`: it is no app.
+    fn rows_for(&self, o: &Options) -> Option<[Vec<Item>; 4]> {
+        let (lists, launch) = (entries::lists(), &o.launch);
+        let e = lists.all.iter().find(|e| e.launch == *launch)?;
+        let recent = o.recent.iter().map(|(name, path)| {
+            let what = if o.exe.is_empty() { Action::Open(path.clone()) } else { Action::OpenWith(o.exe.clone(), format!("\"{path}\"")) };
+            Item::Row("\u{E8A5}", name.clone(), what)
+        }).collect();
         let (last, others): (Vec<_>, Vec<_>) = o.verbs.iter().partition(|v| v.0 == "uninstall");
         let row = |(verb, text): &(String, String)| verbs::label(verb, text).map(|(glyph, text)| Item::Row(glyph, text, Action::Verb(launch.clone(), verb.clone())));
-        rows.extend(others.into_iter().filter_map(row));
-        rows.push(Item::Line);
+        let mut rows = vec![];
         // Not known yet at the very first: then there is nothing to change either.
         if let Some(pins) = &lists.pins {
-            let place = pins.iter().position(|p| *p == launch);
+            let place = pins.iter().position(|p| p == launch);
             let (glyph, text) = if place.is_some() { ("\u{E77A}", "Bỏ ghim khỏi Start") } else { ("\u{E718}", "Ghim vào Start") };
             rows.push(Item::Row(glyph, text.into(), Action::ToggleStartPin(launch.clone())));
             if place.is_some_and(|i| i > 0) {
                 rows.push(Item::Row("\u{E74A}", "Chuyển lên đầu".into(), Action::StartPinFirst(launch.clone())));
             }
         }
-        let id = apps::pin_of(&e.name, &launch, &o.exe).id;
+        let id = apps::pin_of(&e.name, launch, &o.exe).id;
         let on_bar = self.apps.iter().any(|a| a.pinned && a.id.same(&id));
         let (glyph, text) = if on_bar { ("\u{E77A}", "Bỏ ghim khỏi thanh") } else { ("\u{E718}", "Ghim vào thanh") };
         rows.push(Item::Row(glyph, text.into(), Action::ToggleBarPin(e.name.clone(), launch.clone(), o.exe.clone())));
-        if !last.is_empty() {
-            rows.push(Item::Line);
-            rows.extend(last.into_iter().filter_map(row));
+        Some([others.into_iter().filter_map(row).collect(), rows, recent, last.into_iter().filter_map(row).collect()])
+    }
+
+    /// Tell the Start panel what can be done with what is chosen there.
+    fn offer(&mut self) {
+        if let Some(o) = self.offered.as_ref().filter(|_| self.panel.owner() == Some(START)) {
+            let file = || [vec![file_row(&o.launch)], vec![], vec![], vec![]];
+            let rows = self.rows_for(o).unwrap_or_else(file);
+            self.panel.offer(&o.launch, rows);
         }
-        self.open_popup(Menu(rows), at);
     }
 
     /// The menu of an app on the bar, with the files it has opened lately.
@@ -911,10 +1280,13 @@ impl Bar {
 
     /// `icons`: clear of the icons, which stand taller while the mouse is on them.
     fn open_at(&mut self, x: i32, icons: bool, view: Box<dyn View>, owner: u32) {
-        let Some(gpu) = &self.gpu else { return };
         let up = if icons { ICON * GROW } else { 0.0 };
-        let at = (x, self.win.top + ((ABOVE - up) * self.s) as i32);
-        match self.panel.open(view, owner, gpu, self.monitor, Place::Above(at.0, at.1), self.s) {
+        self.open_in(self.monitor, Place::Above(x, self.win.top + ((ABOVE - up) * self.s) as i32), view, owner);
+    }
+
+    fn open_in(&mut self, area: RECT, place: Place, view: Box<dyn View>, owner: u32) {
+        let Some(gpu) = &self.gpu else { return };
+        match self.panel.open(view, owner, gpu, area, place, self.s) {
             Ok(()) => {
                 self.look();
                 if self.still {
@@ -933,6 +1305,13 @@ impl Bar {
             return;
         }
         let all = toasts::current();
+        let now: Vec<_> = all.iter().map(|t| (t.app.clone(), t.title.clone(), t.body.clone())).collect();
+        for (t, _) in all.iter().zip(&now).filter(|n| !self.told.contains(n.1)) {
+            // Without an entry in Start there is only the name.
+            let id = if t.id == Ident::default() { self.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&t.app)).map(|a| a.id.clone()) } else { Some(t.id.clone()) };
+            self.out.extend(id.map(Cross::Told));
+        }
+        self.told = now;
         let Some(gpu) = self.gpu.as_ref().filter(|_| self.visible) else { return };
         if all.is_empty() {
             self.banner.close();
@@ -1031,6 +1410,8 @@ impl Bar {
         if had_focus {
             let _ = unsafe { SetForegroundWindow(self.foreground) };
         }
+        // There can be anything in what was copied.
+        self.panel_fonts.forget();
         if let Some(g) = &self.gpu {
             g.trim();
         }
@@ -1054,6 +1435,36 @@ impl Bar {
             // Which one is for the user to say.
             _ => self.open_preview(),
         }
+    }
+
+    /// Windows+a number: open the app, or go to its window, or on to its next one.
+    fn open_nth(&mut self, n: usize, new: bool) {
+        let Some(a) = self.apps.get(n) else { return };
+        match (a.windows.as_slice(), new) {
+            ([], _) | (_, true) => self.launch(n),
+            ([_], _) => self.activate(n),
+            // The one behind all others comes next, so that every one has its turn.
+            ([first, .., last], _) => self.out.push(Cross::Bring(if a.windows.contains(&self.foreground) { *last } else { *first })),
+        }
+        self.close_preview();
+        self.dirty = true;
+    }
+
+    /// The app `id` has a notification.
+    fn told(&mut self, id: &Ident) {
+        let front = unsafe { GetForegroundWindow() };
+        if let Some(a) = self.apps.iter().find(|a| a.id.same(id))
+            && !a.windows.contains(&front)
+            && !self.unread.contains(&a.id)
+        {
+            self.unread.push(a.id.clone());
+            self.dirty = true;
+        }
+    }
+
+    fn seen_by_user(&mut self, id: &Ident) {
+        self.unread.retain(|u| !u.same(id));
+        self.dirty = true;
     }
 
     /// `h` is about to be minimized.
@@ -1121,6 +1532,7 @@ impl Bar {
             }
             Action::CloseWindow(h) => drop(unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) }),
             Action::Raise(h) => self.out.push(Cross::Bring(h)),
+            Action::Seen(id) => self.out.push(Cross::Seen(id)),
             Action::ShowDesktop => self.out.push(Cross::Desktop),
             Action::TaskManager => open("taskmgr.exe"),
             Action::ToggleWindowsTaskbar => {
@@ -1137,6 +1549,10 @@ impl Bar {
             Action::Press(keys) => press(keys),
             Action::Open(target) => open(&target),
             Action::OpenWith(target, arguments) => open_with(&target, &arguments),
+            Action::DragFile(path) => {
+                drop::give(self.input, path);
+                unsafe { SetTimer(Some(self.input), TIMER_GIVE, 30, None) };
+            }
             Action::PowerMenu => {
                 if let Some(at) = self.panel.spot() {
                     self.open_popup(power_menu(), at);
@@ -1149,8 +1565,8 @@ impl Bar {
                 unsafe { SetTimer(Some(self.input), TIMER_VERBS, 700, None) };
             }
             Action::FileMenu(path) => {
-                let folder = Action::OpenWith("explorer.exe".into(), format!("/select,\"{path}\""));
-                let rows = vec![Item::Row("\u{E8A7}", "Mở".into(), Action::Open(path)), Item::Row("\u{E838}", "Mở vị trí tệp".into(), folder)];
+                let folder = file_row(&path);
+                let rows = vec![Item::Row("\u{E8A7}", "Mở".into(), Action::Open(path)), folder];
                 self.open_popup(Menu(rows), cursor());
             }
             Action::ToggleStartPin(launch) => self.pins_changed(entries::toggle_pin(&launch)),
@@ -1164,8 +1580,12 @@ impl Bar {
                 self.save_pins();
                 self.refresh();
                 self.layout();
+                self.offer();
             }
             Action::Verb(launch, verb) => verbs::run(launch, verb),
+            Action::Insert(what) => insert::into(self.foreground, what),
+            Action::Clips => self.show_insert(CLIPS),
+            Action::Emoji => self.show_insert(EMOJI),
             Action::Lock => {
                 if let Err(e) = unsafe { LockWorkStation() } {
                     warn(format!("Không khóa được máy: {e}"));
@@ -1212,6 +1632,7 @@ impl Bar {
             warn(format!("Không lưu được danh sách ghim: {e}"));
         }
         self.panel.refresh();
+        self.offer();
     }
 
     fn handle(&mut self, e: Event) {
@@ -1228,12 +1649,18 @@ impl Bar {
             if e.msg == WM_TIMER {
                 return self.reveal_panel(true);
             }
-            self.banner.handle(&e); // its clicks go to the original notification
+            // Its clicks go to the original notification.
+            if let Some(a) = self.banner.handle(&e) {
+                self.act(a);
+            }
             return;
         }
         // These come to every window: once is enough.
         if e.hwnd != self.input {
             return;
+        }
+        if matches!(e.msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
+            self.spent = false;
         }
         match e.msg {
             WM_BACKDROP => {
@@ -1264,10 +1691,25 @@ impl Bar {
                 }
             }
             WM_DRAG => self.drag((e.w.0 > 0).then(|| (e.point(), e.w.0 == 2))),
+            WM_TIMER if e.w.0 == TIMER_EDGE => self.watch_edge(),
+            WM_TIMER if e.w.0 == TIMER_GONE => {
+                let _ = unsafe { KillTimer(Some(self.input), TIMER_GONE) };
+                if !self.visible {
+                    self.show(false);
+                }
+            }
             WM_TIMER if e.w.0 == TIMER_SPRING => self.spring(),
+            // Out of the panel: it would only cover the apps to drop into.
+            WM_TIMER if e.w.0 == TIMER_GIVE => {
+                if !unsafe { PtInRect(&self.panel.glass(), cursor()) }.as_bool() {
+                    self.close_panel();
+                    let _ = unsafe { KillTimer(Some(self.input), TIMER_GIVE) };
+                }
+            }
+            WM_GIVEN => drop(unsafe { KillTimer(Some(self.input), TIMER_GIVE) }),
             WM_TOASTS => self.show_toasts(),
             WM_TRAY => self.tray_changed(),
-            WM_CONTROLS => self.panel.dirty = true,
+            WM_CONTROLS if self.panel.owner() == Some(CONTROL) => self.panel.refresh(),
             WM_ICONS => {
                 for (id, px, image) in apps::loaded(self.input) {
                     let bitmap = image.and_then(|i| self.gpu.as_ref()?.bitmap(i.w, i.h, &i.px).ok()?.cast().ok());
@@ -1278,7 +1720,7 @@ impl Bar {
                 }
                 self.dirty = true;
             }
-            WM_ENTRIES => self.panel.refresh(),
+            WM_ENTRIES | WM_FOUND | WM_CLIPS | WM_SIGNS => self.panel.refresh(),
             WM_VERBS => {
                 // Not the answer to an earlier question.
                 let Some(o) = verbs::answer() else { return };
@@ -1286,6 +1728,9 @@ impl Bar {
                     self.open_app_menu(o);
                 } else if self.asked_here.as_ref().is_some_and(|a| name_of(&a.0) == o.launch) {
                     self.open_bar_menu(o.recent);
+                } else {
+                    self.offered = Some(o);
+                    self.offer();
                 }
             }
             WM_TIMER if e.w.0 == TIMER_PEEK => {
@@ -1297,6 +1742,7 @@ impl Bar {
             WM_TIMER if e.w.0 == TIMER_VERBS => self.open_app_menu(Options::default()),
             WM_TIMER if e.w.0 == TIMER_AHEAD => {
                 let _ = unsafe { KillTimer(Some(self.input), TIMER_AHEAD) };
+                emoji::prepare(self.input, self.s);
                 entries::refresh(self.input, self.start_px());
                 // Right after signing in Explorer may not answer yet.
                 if entries::lists().all.is_empty() {
@@ -1304,7 +1750,35 @@ impl Bar {
                 }
             }
             WM_UPDATE => (self.dirty, self.panel.dirty) = (true, true),
+            WM_LBUTTONUP if std::mem::take(&mut self.spent) => {}
+            WM_SPEAKER => self.tell_volume(),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if self.hit() == Some(Kind::Status) => self.hold_volume(),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if let Some(Kind::App(i)) = self.hit() => self.pick_up(i, self.on_screen(&e)),
             WM_LBUTTONDBLCLK => self.double = true,
+            // Let go where nobody could tell us, as under a question for administrator rights.
+            WM_MOUSEMOVE if self.pressed() && e.w.0 & MK_LBUTTON.0 as usize == 0 => drop(self.let_go()),
+            WM_MOUSEMOVE if self.held.is_some() => self.drag_volume(self.on_screen(&e).x),
+            WM_MOUSEMOVE if self.carry.is_some() => {
+                if !self.move_app(self.on_screen(&e)) {
+                    self.mouse_move(&e);
+                }
+            }
+            WM_MOUSELEAVE if self.pressed() => {}
+            // Not in the middle of something.
+            WM_RBUTTONUP | WM_MBUTTONUP if self.carried().is_some() => {}
+            WM_LBUTTONUP if self.pressed() => {
+                if self.let_go() {
+                    self.click(e.msg);
+                }
+            }
+            WM_MOUSEWHEEL if self.hit() == Some(Kind::Status) => {
+                self.turn += (e.w.0 >> 16) as i16 as i32;
+                let notches = self.turn / WHEEL_DELTA as i32;
+                self.turn %= WHEEL_DELTA as i32;
+                if let Some(v) = self.speaker.as_ref().filter(|_| notches != 0) {
+                    v.turn(notches as f32 * 0.02);
+                }
+            }
             WM_MOUSEMOVE => self.mouse_move(&e),
             WM_MOUSELEAVE => {
                 self.set_hover(false);
@@ -1353,7 +1827,7 @@ impl Bar {
             return;
         }
         match e.msg {
-            WM_TIMER => return self.reveal_panel(true),
+            WM_TIMER if !self.panel.visible() => return self.reveal_panel(true),
             WM_CLOSE => return self.close_panel(),
             _ => {}
         }
@@ -1488,6 +1962,7 @@ impl Bar {
         self.heat = ease(self.heat, self.hot.is_some() as u8 as f32, dt, 0.05);
         for a in &mut self.apps {
             a.bounce = a.bounce.filter(|b| b.elapsed().as_secs_f32() < 2.5);
+            a.shift = ease(a.shift, 0.0, dt, 0.06);
         }
 
         let s = self.s;
@@ -1573,6 +2048,10 @@ fn app_menu(a: &App, recent: Vec<(String, String)>) -> Menu {
     Menu(rows)
 }
 
+fn file_row(path: &str) -> Item {
+    Item::Row("\u{E838}", "Mở vị trí tệp".into(), Action::OpenWith("explorer.exe".into(), format!("/select,\"{path}\"")))
+}
+
 fn power_menu() -> Menu {
     Menu(vec![
         Item::Row("\u{F3B1}", "Đăng xuất".into(), Action::Shutdown(&["/l"])),
@@ -1625,4 +2104,68 @@ fn arm_minute(h: HWND) {
     let t = unsafe { GetLocalTime() };
     let ms = 60_000 - t.wSecond as u32 * 1000 - t.wMilliseconds as u32 + 20;
     unsafe { SetTimer(Some(h), TIMER_MINUTE, ms, None) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::ui::picture;
+
+    /// A bar in memory: an app is moved, put down and brought back. Pictures in target\test, nothing on the screen, and
+    /// no pins, so that none are saved. `cargo test moving_an_app -- --ignored`
+    #[test]
+    #[ignore]
+    fn moving_an_app() {
+        unsafe { windows::Win32::System::Ole::OleInitialize(None) }.unwrap();
+        window::register().unwrap();
+        let mut b = Bar::new(true, None).unwrap();
+        b.apps = ["notepad", "mspaint", "cmd", "taskmgr", "charmap", "control"].map(|n| {
+            let exe = format!(r"C:\Windows\System32\{n}.exe");
+            App { pinned: false, ..apps::pin_of(n, &exe, &exe) }
+        }).into();
+        (b.s, b.left, b.mouse) = (2.0, SIDE * 2.0, (0.0, 100.0));
+        (b.base, b.width) = b.slots(2.0);
+        b.shown = b.base.clone();
+        b.fonts = Fonts::new(&b.dw, 2.0).ok();
+        b.apps[1].windows = vec![b.view];
+        b.told(&b.apps[1].id.clone());
+        b.told(&b.apps[4].id.clone());
+        let ids = |b: &Bar| b.apps.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+        let was = ids(&b);
+        let shot = |b: &mut Bar, name: &str| {
+            let fonts = b.fonts.take().unwrap();
+            let size = (b.width + 4.0 * SIDE, (ABOVE + BAR + MARGIN) * 2.0);
+            let wic = b.wic.clone();
+            picture(&format!("target/test/{name}.png"), size, 1.0, false, |ui| {
+                for a in &mut b.apps {
+                    a.icon = Icon::Known(apps::shell_icon(ui.c, &wic, &a.launch, 96));
+                }
+                b.paint(&Ui { c: ui.c, brush: ui.brush, fonts: &fonts, light: false, hover: None, hits: vec![] });
+            });
+            b.fonts = Some(fonts);
+        };
+        shot(&mut b, "bar-rest");
+        let middle = |b: &Bar, i: usize| (b.left + b.base[i + 1].x + b.base[i + 1].w / 2.0) as i32;
+        let start = POINT { x: middle(&b, 0) + 6, y: 150 };
+        b.pick_up(0, start);
+        assert!(!b.move_app(POINT { x: start.x + 5, ..start }), "still a click");
+        assert!(b.move_app(POINT { x: middle(&b, 3) + 25, ..start }));
+        assert_eq!(b.carried(), Some(3));
+        assert_eq!((b.apps[0].shift, b.apps[2].shift, b.apps[4].shift), (CELL * 2.0, CELL * 2.0, 0.0), "drawn where they were, about to slide");
+        b.apps.iter_mut().for_each(|a| a.shift *= 0.3);
+        shot(&mut b, "bar-moving");
+        b.put_down(true);
+        assert_eq!(ids(&b), [&was[1..4], &was[..1], &was[4..]].concat());
+        assert!(b.apps[3].shift.abs() < CELL * 2.0 && b.apps[3].shift != 0.0 && !b.spent);
+        // And one brought back with Esc.
+        b.apps.iter_mut().for_each(|a| a.shift = 0.0);
+        let now = ids(&b);
+        b.pick_up(4, POINT { x: middle(&b, 4), y: 150 });
+        assert!(b.move_app(POINT { x: -900, y: 150 }));
+        assert_eq!(b.carried(), Some(0));
+        b.put_down(false);
+        assert!(ids(&b) == now && b.spent && b.carry.is_none());
+        b.seen_by_user(&was[1]);
+        assert_eq!(b.unread, [was[4].clone()]);
+    }
 }

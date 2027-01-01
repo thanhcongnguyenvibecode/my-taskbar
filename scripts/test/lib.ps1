@@ -9,6 +9,8 @@ Add-Type -TypeDefinition 'using System;using System.Text;using System.Collection
 [StructLayout(LayoutKind.Sequential)]public struct R{public int l,t,r,b;}
 [DllImport("user32.dll")]public static extern bool GetWindowRect(IntPtr h,out R r);
 [DllImport("user32.dll")]public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")]public static extern uint GetDpiForWindow(IntPtr h);
+public static double Scale(){return GetDpiForWindow(Input())/96.0;}
 public static IntPtr[] All(string c){var o=new List<IntPtr>();IntPtr a=IntPtr.Zero;while((a=FindWindowExW(IntPtr.Zero,a,c,IntPtr.Zero))!=IntPtr.Zero)o.Add(a);return o.ToArray();}
 public static IntPtr Input(){foreach(var h in All("MyTaskbar"))if((GetWindowLongW(h,-20)&0x08080020)==0x08080000)return h;return IntPtr.Zero;}
 public static IntPtr Panel(){foreach(var h in All("MyTaskbar"))if((GetWindowLongW(h,-20)&0x08000000)==0)return h;return IntPtr.Zero;}}'

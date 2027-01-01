@@ -2,6 +2,7 @@
 //! used lately, and the user. Read on a thread soon after the bar starts and again at each opening, and kept, so that the
 //! panel has everything to show at once.
 
+use std::collections::HashSet;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,16 +19,19 @@ use windows::Win32::Security::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::Shell::{SIIGBF_ICONONLY, StrCmpLogicalW};
+use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::*;
 
-use super::apps::{display_name, installed_apps, link_target, pixels, shell_picture};
+use super::index;
+use super::apps::{display_name, installed_apps, link_target, pixels};
+use super::icons::{Icons, tidy_memory};
 use super::tray::Image;
 
 /// The lists or some icon in them changed.
 pub const WM_ENTRIES: u32 = WM_APP + 8;
 
+#[derive(Default)]
 pub struct Entry {
     pub name: String,
     /// What the shell opens.
@@ -36,6 +40,8 @@ pub struct Entry {
     pub group: usize,
     /// Unset: not looked for yet. `None`: there is none.
     pub icon: OnceLock<Option<Image>>,
+    /// The same for what is in the file, or a large icon. Only looked for when it is to be seen.
+    pub picture: OnceLock<Option<Image>>,
 }
 
 #[derive(Clone)]
@@ -47,9 +53,11 @@ pub struct Lists {
     /// Newest first, with when a file was used, or `None` for an app just installed.
     pub recent: Vec<(Arc<Entry>, Option<SystemTime>)>,
     pub user: Option<Arc<Entry>>,
+    /// Programs that are not in the Start menu. Only for searching.
+    pub others: Vec<Arc<Entry>>,
 }
 
-static KNOWN: Mutex<Lists> = Mutex::new(Lists { px: 0, all: vec![], pins: None, recent: vec![], user: None });
+static KNOWN: Mutex<Lists> = Mutex::new(Lists { px: 0, all: vec![], pins: None, recent: vec![], user: None, others: vec![] });
 
 /// A `WM_ENTRIES` is on its way: icons come in faster than they could be shown one by one.
 static POSTED: AtomicBool = AtomicBool::new(false);
@@ -78,6 +86,7 @@ pub fn refresh(bar: HWND, px: i32) {
             });
             CoUninitialize();
         }
+        tidy_memory();
         BUSY.store(false, SeqCst);
     });
 }
@@ -86,11 +95,11 @@ fn read(px: i32, changed: impl Fn()) {
     let old = lists();
     let mut had: Vec<Arc<Entry>> = vec![];
     if old.px == px {
-        had.extend(old.all.iter().chain(old.recent.iter().map(|r| &r.0)).chain(&old.user).cloned());
+        had.extend(old.all.iter().chain(old.recent.iter().map(|r| &r.0)).chain(&old.user).chain(&old.others).cloned());
     }
     // Entries that stay keep their icon.
     let entry = |name: String, launch: String| {
-        had.iter().find(|e| e.launch == launch && e.name == name).cloned().unwrap_or_else(|| Arc::new(Entry { group: group(&name, &launch), name, launch, icon: OnceLock::new() }))
+        had.iter().find(|e| e.launch == launch && e.name == name).cloned().unwrap_or_else(|| Arc::new(Entry { group: group(&name, &launch), name, launch, ..Default::default() }))
     };
     let mut all: Vec<_> = installed_apps().filter(|(_, launch)| !is_document(launch)).map(|(name, launch)| entry(name, launch)).collect();
     if all.is_empty() {
@@ -109,19 +118,29 @@ fn read(px: i32, changed: impl Fn()) {
         KNOWN.lock().unwrap().pins.get_or_insert(pins);
         changed();
     }
+    // Without Windows Search there are none, as in Windows' own Start.
+    let others = other_programs(index::programs().unwrap_or_default(), &all).into_iter().map(|(name, path)| entry(name, path)).collect::<Vec<_>>();
+    KNOWN.lock().unwrap().others = others.clone();
+    changed();
 
-    let Ok(wic) = (unsafe { CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }) else { return };
     if let Some(u) = user {
-        u.icon.get_or_init(|| avatar(&wic, px));
+        u.icon.get_or_init(|| avatar(px));
     }
+    let mut icons = Icons::new(px, false);
     // What is in sight at first comes first.
     let pins = lists().pins.unwrap_or_default();
     let pinned = all.iter().filter(|e| pins.contains(&e.launch));
-    for e in pinned.chain(recent.iter().map(|r| &r.0)).chain(&all).filter(|e| e.icon.get().is_none()) {
-        // No bigger than asked: there are hundreds of them.
-        let _ = e.icon.set(shell_picture(&wic, &e.launch, px, SIIGBF_ICONONLY).and_then(|p| pixels(&p)));
+    for e in pinned.chain(recent.iter().map(|r| &r.0)).chain(&all).chain(&others).filter(|e| e.icon.get().is_none()) {
+        let _ = e.icon.set(icons.read(&e.launch));
         changed();
     }
+}
+
+/// Name and path of those `programs` that are not among the apps already.
+fn other_programs(programs: Vec<PathBuf>, all: &[Arc<Entry>]) -> Vec<(String, String)> {
+    let known: HashSet<String> = all.iter().map(|e| e.name.to_lowercase()).collect();
+    let named = programs.into_iter().filter_map(|p| Some((p.file_stem()?.to_str()?.to_owned(), p.to_str()?.to_owned())));
+    named.filter(|(name, _)| !known.contains(&name.to_lowercase())).collect()
 }
 
 /// Manuals and web links, which installers like to add to the Start menu.
@@ -252,8 +271,9 @@ pub fn ago(t: Duration) -> String {
 }
 
 /// The picture of the user's account.
-fn avatar(wic: &IWICImagingFactory, px: i32) -> Option<Image> {
+fn avatar(px: i32) -> Option<Image> {
     unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
         let mut user = [0u64; 32]; // TOKEN_USER and the SID it points to
@@ -291,8 +311,43 @@ impl PartialOrd for Logical {
     }
 }
 
+/// The words in what was typed, without anything between them.
+pub fn words(query: &str) -> Vec<&str> {
+    // Marks can come as characters of their own.
+    query.split(|c: char| !c.is_alphanumeric() && !('\u{300}'..='\u{36f}').contains(&c)).filter(|w| !w.is_empty()).collect()
+}
+
 /// How well `name` answers `query`, 0 being best; `None` if it does not. Case and Vietnamese marks do not matter.
 pub fn rank(name: &str, query: &str) -> Option<u8> {
+    let words = words(query);
+    // Several words can also be in another order, or apart.
+    rank_of(name, query).or_else(|| (words.len() > 1 && words.iter().all(|w| rank_of(name, w).is_some())).then_some(3))
+}
+
+/// The same for a program, which also answers to the first letters of its words: "vsc" is Visual Studio Code.
+pub fn rank_app(name: &str, query: &str) -> Option<u8> {
+    let short = || {
+        let query = query.trim();
+        // One letter alone is found anyway.
+        (query.chars().nth(1).is_some() && query.chars().all(char::is_alphanumeric)).then(|| rank_of(&initials(name), query)).flatten()
+    };
+    match rank(name, query) {
+        Some(at @ 0..=1) => Some(at),
+        other => short().map(|_| 1).or(other),
+    }
+}
+
+/// Of the words in `name`, and of those written together as in "PowerPoint".
+fn initials(name: &str) -> String {
+    let mut before = ' ';
+    name.chars().filter(|c| {
+        let first = c.is_alphanumeric() && !before.is_alphanumeric() || c.is_uppercase() && before.is_lowercase();
+        before = *c;
+        first
+    }).collect()
+}
+
+fn rank_of(name: &str, query: &str) -> Option<u8> {
     // To Windows this one is a letter of its own, not a marked d.
     let wide = |t: &str| t.replace(['đ', 'Đ'], "d").encode_utf16().collect::<Vec<_>>();
     let (name, query) = (wide(name), wide(query));
@@ -317,6 +372,22 @@ mod tests {
         assert_eq!(rank("Ứng dụng", "ung"), Some(0));
         assert_eq!(rank("Notepad", "pad"), Some(2));
         assert_eq!(rank("Notepad", "word"), None);
+        assert_eq!(rank("BÁO CÁO TIKTOK NĂM 2025.xlsx", "tiktok bao"), Some(3));
+        assert_eq!(rank("BÁO CÁO TIKTOK NĂM 2025.xlsx", "tiktok thang"), None);
+        assert_eq!(rank("Calculator", "c++"), None);
+    }
+
+    #[test]
+    fn programs_by_their_first_letters() {
+        assert_eq!(rank_app("Visual Studio Code", "vsc"), Some(1));
+        assert_eq!(rank_app("Adobe After Effects 2024", "ae"), Some(1));
+        assert_eq!(rank_app("PowerPoint", "PP"), Some(1));
+        assert_eq!(rank_app("Máy tính", "mt"), Some(1));
+        assert_eq!(rank_app("Ổ Đĩa", "od"), Some(1));
+        // The name itself comes first.
+        assert_eq!(rank_app("Notepad", "no"), Some(0));
+        assert_eq!(rank_app("Notepad", "pad"), Some(2));
+        assert_eq!((rank_app("Visual Studio Code", "vc"), rank_app("Zalo", "x")), (None, None));
     }
 
     #[test]
@@ -324,6 +395,13 @@ mod tests {
         assert!(is_document(r"shell:AppsFolder\https://nodejs.org/"));
         assert!(is_document(r"shell:AppsFolder\{6D80}\WinRAR\Rar.TXT"));
         assert!(!is_document(r"shell:AppsFolder\{6D80}\WinRAR\WinRAR.exe"));
+    }
+
+    #[test]
+    fn apps_are_not_listed_twice() {
+        let all = [Arc::new(Entry { name: "Zalo".into(), ..Default::default() })];
+        let left = other_programs(vec![r"C:\D\zalo.lnk".into(), r"C:\D\LK magic.exe".into()], &all);
+        assert_eq!(left, [("LK magic".into(), r"C:\D\LK magic.exe".into())]);
     }
 
     #[test]
@@ -338,7 +416,7 @@ mod tests {
 
     #[test]
     fn pins_of_windows() {
-        let app = |name: &str, launch: &str| Arc::new(Entry { name: name.into(), launch: launch.into(), group: 0, icon: OnceLock::new() });
+        let app = |name: &str, launch: &str| Arc::new(Entry { name: name.into(), launch: launch.into(), ..Default::default() });
         let all = [app("Paint", r"shell:AppsFolder\Microsoft.Paint_8wekyb3d8bbwe!App"), app("Microsoft Edge", r"shell:AppsFolder\MSEdge")];
         let json = r#"{"pinnedList":[{"desktopAppLink":"%ALLUSERSPROFILE%\\Microsoft Edge.lnk"},{"packagedAppId":"microsoft.paint_8wekyb3d8bbwe!App"},{"packagedAppId":"Gone!App"}]}"#;
         let pins: Vec<_> = parse_layout(json).unwrap().iter().filter_map(|p| find_pin(&all, p)).collect();

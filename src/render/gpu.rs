@@ -7,6 +7,7 @@ use std::ops::Deref;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
+use std::time::Duration;
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -228,6 +229,9 @@ impl Device {
     }
 }
 
+/// How long things take to come and go.
+pub const GLIDE: Duration = Duration::from_millis(160);
+
 impl Gpu {
     /// `still`: capture one frame, then stop (the windows stay visible in screenshots).
     pub fn new(notify: HWND, monitor: HMONITOR, still: bool) -> Result<Gpu> {
@@ -280,7 +284,25 @@ impl Gpu {
 
     /// Fade in while rising by `rise` px. The desktop compositor plays it: no frames are drawn for it here.
     pub fn appear(&self, surface: &Surface, rise: f32) -> Result<()> {
-        const T: f32 = 0.16;
+        self.glide(surface, (0.0, 1.0), (rise, 0.0))
+    }
+
+    /// The other way round. It stays like that until `stand`.
+    pub fn leave(&self, surface: &Surface, fall: f32) -> Result<()> {
+        self.glide(surface, (1.0, 0.0), (0.0, fall))
+    }
+
+    /// In its place, to be seen, whatever came before.
+    pub fn stand(&self, surface: &Surface) -> Result<()> {
+        unsafe {
+            surface.visual.SetEffect(None)?;
+            surface.visual.SetOffsetY2(0.0)?;
+            self.dcomp.Commit()
+        }
+    }
+
+    fn glide(&self, surface: &Surface, opacity: (f32, f32), y: (f32, f32)) -> Result<()> {
+        const T: f32 = GLIDE.as_millis() as f32 / 1000.0;
         unsafe {
             // from + (to - from) * (1 - (1 - t/T)^3), as a cubic of t.
             let ease = |from: f32, to: f32| -> Result<IDCompositionAnimation> {
@@ -290,9 +312,9 @@ impl Gpu {
                 Ok(a)
             };
             let fade = self.dcomp.CreateEffectGroup()?;
-            fade.SetOpacity(&ease(0.0, 1.0)?)?;
+            fade.SetOpacity(&ease(opacity.0, opacity.1)?)?;
             surface.visual.SetEffect(&fade)?;
-            surface.visual.SetOffsetY(&ease(rise, 0.0)?)?;
+            surface.visual.SetOffsetY(&ease(y.0, y.1)?)?;
             self.dcomp.Commit()
         }
     }
@@ -649,5 +671,49 @@ impl Drop for Gpu {
     fn drop(&mut self) {
         self.shared.wanted.lock().unwrap().stop = true;
         self.shared.wake.notify_all();
+    }
+}
+
+/// The device alone, drawing into a texture: to see what drawing something costs in memory (`cargo test memory_of`).
+#[cfg(test)]
+pub struct Bench {
+    device: Rc<Device>,
+    fonts: super::ui::Fonts,
+}
+
+#[cfg(test)]
+impl Bench {
+    pub fn new() -> Bench {
+        use windows::Win32::Graphics::DirectWrite::*;
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().unwrap();
+            let device = Device::of(&factory.EnumAdapters1(0).unwrap()).unwrap();
+            Bench { device, fonts: super::ui::Fonts::new(&DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap(), 1.0).unwrap() }
+        }
+    }
+
+    pub fn draw(&self, (w, h): (f32, f32), paint: impl FnOnce(&mut super::ui::Ui)) {
+        let c = &self.device.d2d;
+        unsafe {
+            let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+            let target = c.CreateBitmap(D2D_SIZE_U { width: w as u32, height: h as u32 }, None, 0, &props).unwrap();
+            c.SetTarget(&target);
+            c.BeginDraw();
+            paint(&mut super::ui::Ui { c, brush: &self.device.brush, fonts: &self.fonts, light: false, hover: None, hits: vec![] });
+            c.EndDraw(None, None).unwrap();
+            c.SetTarget(None);
+        }
+    }
+
+    pub fn trim(&self) {
+        self.fonts.forget();
+        unsafe { self.device.d2d.GetDevice().unwrap().ClearResources(0) };
+        release_unused(&self.device.dev, &self.device.ctx);
+    }
+
+    /// Private memory of this process, MB.
+    pub fn memory() -> f32 {
+        let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("(Get-Process -Id {}).PrivateMemorySize64", std::process::id())]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().parse::<f32>().unwrap() / 1048576.0
     }
 }

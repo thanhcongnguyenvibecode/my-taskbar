@@ -6,7 +6,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use super::Bar;
 use super::layout::*;
 use crate::panel::control::battery_glyph;
-use crate::render::ui::{Align, BLUE, Font, ORANGE, Ui, rect, text_width};
+use crate::render::ui::{Align, BLUE, Font, ORANGE, RED, Ui, rect, text_width};
 use crate::system::apps::Icon;
 use crate::system::controls::power;
 use crate::update;
@@ -36,16 +36,16 @@ impl Bar {
                         ui.fill(rect(cx + dx, base - half + dy, far - near, far - near), half * 0.12);
                     }
                 }
-                Kind::App(i) => self.paint_app(ui, i, cx, half, base),
+                // The one in the hand goes over all others.
+                Kind::App(i) if self.carried() == Some(i) => {}
+                Kind::App(i) => self.paint_app(ui, i, cx + self.apps.get(i).map_or(0.0, |a| a.shift), half, base),
                 Kind::Sep => {
                     ui.ink(0.22);
                     ui.fill(rect(cx - 0.5 * s, top + 11.0 * s, s, (BAR - 22.0) * s), 0.0);
                 }
                 Kind::Chevron => {
                     ui.ink(0.8 + 0.2 * heat);
-                    // Points to where the icons go: right when they fold away.
-                    let glyph = if self.expanded { "\u{E76C}" } else { "\u{E76B}" };
-                    ui.text(glyph, if heat > 0.0 { Font::Glyph } else { Font::SmallGlyph }, Align::Center, cell);
+                    ui.text("\u{E70E}", if heat > 0.0 { Font::Glyph } else { Font::SmallGlyph }, Align::Center, cell);
                 }
                 Kind::Tray(i) => {
                     if let Some((_, Some(b))) = self.tray.get(i) {
@@ -54,19 +54,14 @@ impl Bar {
                     }
                 }
                 Kind::Status => {
-                    ui.ink(0.95);
+                    let side = 21.0 * (1.0 + 0.08 * heat) * s;
+                    let at = x0 + SPEAKER / 2.0 * s;
+                    ui.speaker(rect(at - side / 2.0, mid - side / 2.0, side, side), self.speaker.as_ref().and_then(|v| v.now()));
                     if let Some((percent, plugged)) = power() {
-                        ui.text(&battery_glyph(percent, plugged).to_string(), Font::Glyph, Align::Center, rect(x0, top + 5.0 * s, slot.w, 20.0 * s));
-                        ui.text(&format!("{percent}%"), Font::Small, Align::Center, rect(x0, top + 23.0 * s, slot.w, 15.0 * s));
-                    } else {
-                        // Two switches, the sign of the control centre on macOS.
-                        for (y, right) in [(mid - 9.5 * s, false), (mid + 1.5 * s, true)] {
-                            let (w, h) = (19.0 * s, 8.5 * s);
-                            ui.ink(0.42);
-                            ui.fill(rect(cx - w / 2.0, y, w, h), h / 2.0);
-                            ui.ink(0.95);
-                            ui.fill(rect(if right { cx + w / 2.0 - h } else { cx - w / 2.0 }, y, h, h), h / 2.0);
-                        }
+                        let (x, w) = (x0 + (SPEAKER - 4.0) * s, BATTERY * s);
+                        ui.ink(0.95);
+                        ui.text(&battery_glyph(percent, plugged).to_string(), Font::Glyph, Align::Center, rect(x, top + 5.0 * s, w, 20.0 * s));
+                        ui.text(&format!("{percent}%"), Font::Small, Align::Center, rect(x, top + 23.0 * s, w, 15.0 * s));
                     }
                 }
                 Kind::Clock => {
@@ -81,6 +76,9 @@ impl Bar {
                     }
                 }
             }
+        }
+        if let (Some(i), Some(c)) = (self.carried(), &self.carry) {
+            self.paint_app(ui, i, self.left + c.at, ICON * 0.56 * s, icon_base(s) - 1.0 * s);
         }
         if let (Some((_, label)), Some(r)) = (&self.tip, self.tip_rect()) {
             ui.ink(0.95);
@@ -104,6 +102,15 @@ impl Bar {
                 ui.ink(0.25);
                 ui.fill(rect(x, y, side, side), half * 0.4);
             }
+        }
+        if self.unread.contains(&a.id) {
+            let r = side * 0.145;
+            let (dx, dy) = (x + side - r * 0.8, y + r * 0.8);
+            // The rim keeps it apart from an icon that is red itself.
+            ui.color([1.0; 3], 0.9);
+            ui.fill(rect(dx - r - 1.1 * s, dy - r - 1.1 * s, 2.0 * r + 2.2 * s, 2.0 * r + 2.2 * s), r + 1.1 * s);
+            ui.color(RED, 1.0);
+            ui.fill(rect(dx - r, dy - r, 2.0 * r, 2.0 * r), r);
         }
         if !a.windows.is_empty() {
             let active = a.windows.contains(&self.foreground);

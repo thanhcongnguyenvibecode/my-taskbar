@@ -26,7 +26,7 @@ const NIM_SETVERSION: u32 = 4;
 const NIN_SELECT: u32 = WM_USER;
 
 /// Premultiplied BGRA.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Image {
     pub w: u32,
     pub h: u32,
@@ -130,18 +130,24 @@ fn callbacks(version: u32, uid: u32, up: u32, double: bool, p: POINT) -> Vec<(us
 }
 
 /// Icons to draw, in the order they arrived.
-pub fn icons() -> Vec<Icon> {
+fn icons() -> Vec<Icon> {
     ICONS.lock().unwrap().iter().filter(|i| !i.hidden && i.callback != 0 && i.image.is_some()).cloned().collect()
 }
 
 /// Vietnamese input methods: their icon tells the language that is being typed.
 const TYPING: [&str; 4] = ["unikey", "evkey", "openkey", "gotiengviet"];
 
-/// The one of `icons` that stays on the bar while the others are folded away: of those the user keeps on the taskbar
+/// The one of `icons` that stays on the bar while the others are in a panel of their own: of those the user keeps on the taskbar
 /// the input method, or else the first. Only one, since some never hold still, and each change draws the bar.
-pub fn kept(icons: &[Icon]) -> Option<usize> {
+fn kept(icons: &[Icon]) -> Option<usize> {
     let typing = |i: &Icon| i.exe.rsplit('\\').next().is_some_and(|name| TYPING.iter().any(|t| name.starts_with(t)));
     icons.iter().position(|i| i.promoted && typing(i)).or_else(|| icons.iter().position(|i| i.promoted))
+}
+
+/// The icon that stays on the bar, and the others.
+pub fn split() -> (Option<Icon>, Vec<Icon>) {
+    let mut all = icons();
+    (kept(&all).map(|k| all.remove(k)), all)
 }
 
 /// Read again which icons the user keeps visible (Settings > Taskbar > Other system tray icons).

@@ -1,4 +1,4 @@
-//! Airplane mode, mobile hotspot and night light. Windows documents only the hotspot; the other two are done the way
+//! Airplane mode, mobile hotspot, night light, the sound device and the power mode. Windows documents only the hotspot; the others are done the way
 //! its own quick settings do them. Reading fails cleanly (`None`) where a Windows version does it differently.
 
 use std::ffi::c_void;
@@ -7,21 +7,26 @@ use windows::Networking::Connectivity::NetworkInformation;
 use windows::Networking::NetworkOperators::{NetworkOperatorTetheringManager, TetheringOperationalState};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Power::PowerGetActiveScheme;
 use windows::Win32::System::Registry::*;
 use windows::core::*;
 
-/// Explorer's radio manager. Its methods 5 and 6 get and set "radios are on", the opposite of airplane mode.
-struct Radios(IUnknown, *mut c_void);
+/// An object of Windows with an interface that is not documented.
+struct Hidden(IUnknown, *mut c_void);
 
-impl Radios {
-    fn new() -> Result<Radios> {
-        const CLASS: GUID = GUID::from_u128(0x581333F6_28DB_41BE_BC7A_FF201F12F3F6);
-        const INTERFACE: GUID = GUID::from_u128(0xDB3AFBFB_08E6_46C6_AA70_BF9A34C30AB7);
+/// Explorer's radio manager. Its methods 5 and 6 get and set "radios are on", the opposite of airplane mode.
+const RADIOS: (GUID, GUID) = (GUID::from_u128(0x581333F6_28DB_41BE_BC7A_FF201F12F3F6), GUID::from_u128(0xDB3AFBFB_08E6_46C6_AA70_BF9A34C30AB7));
+/// What the sound settings use. Its method 13 chooses a device for one of three roles.
+const SOUND: (GUID, GUID) = (GUID::from_u128(0x870AF99C_171D_4F9E_AF0D_E63DF40C2BC9), GUID::from_u128(0xF8679F50_850A_41CF_9C72_430F290290C8));
+
+impl Hidden {
+    fn new((class, interface): (GUID, GUID)) -> Result<Hidden> {
         unsafe {
-            let any: IUnknown = CoCreateInstance(&CLASS, None, CLSCTX_ALL)?;
+            let any: IUnknown = CoCreateInstance(&class, None, CLSCTX_ALL)?;
             let mut p = std::ptr::null_mut();
-            any.query(&INTERFACE, &mut p).ok()?;
-            Ok(Radios(any, p))
+            any.query(&interface, &mut p).ok()?;
+            Ok(Hidden(any, p))
         }
     }
 
@@ -30,7 +35,7 @@ impl Radios {
     }
 }
 
-impl Drop for Radios {
+impl Drop for Hidden {
     fn drop(&mut self) {
         // `query` added a reference to the same object.
         let _ = &self.0;
@@ -39,7 +44,7 @@ impl Drop for Radios {
 }
 
 pub fn airplane() -> Option<bool> {
-    let r = Radios::new().ok()?;
+    let r = Hidden::new(RADIOS).ok()?;
     let (mut on, mut b, mut c) = (0i32, 0i32, 0i32);
     unsafe {
         let get: extern "system" fn(*mut c_void, *mut i32, *mut i32, *mut i32) -> HRESULT = std::mem::transmute(r.method(5));
@@ -49,10 +54,54 @@ pub fn airplane() -> Option<bool> {
 }
 
 pub fn set_airplane(on: bool) -> Result<()> {
-    let r = Radios::new()?;
+    let r = Hidden::new(RADIOS)?;
     unsafe {
         let set: extern "system" fn(*mut c_void, i32) -> HRESULT = std::mem::transmute(r.method(6));
         set(r.1, !on as i32).ok()
+    }
+}
+
+/// All sound goes to the device with this id from now on.
+pub fn set_output(id: &str) -> Result<()> {
+    let (h, id) = (Hidden::new(SOUND)?, HSTRING::from(id));
+    unsafe {
+        let choose: extern "system" fn(*mut c_void, PCWSTR, i32) -> HRESULT = std::mem::transmute(h.method(13));
+        // For ordinary sound, for music and films, for calls.
+        (0..3).try_for_each(|role| choose(h.1, PCWSTR(id.as_ptr()), role).ok())
+    }
+}
+
+/// The power modes of Windows' settings, in this order: most efficient, balanced, fastest.
+const MODES: [GUID; 3] = [GUID::from_u128(0x961CC777_2547_4F9D_8174_7D86181B8A7A), GUID::zeroed(), GUID::from_u128(0xDED574B5_45A0_4F42_8737_46345C09C238)];
+/// Something between the last two, on some PCs.
+const BETTER: GUID = GUID::from_u128(0x3AF9B8D9_7C97_431D_AD78_34A8BFEA439F);
+/// Only this power plan has modes.
+const BALANCED: GUID = GUID::from_u128(0x381B4222_F694_41F0_9685_FF5BB260DF2E);
+
+fn powrprof(name: PCSTR) -> Option<unsafe extern "system" fn() -> isize> {
+    unsafe { GetProcAddress(GetModuleHandleW(w!("powrprof.dll")).or_else(|_| LoadLibraryW(w!("powrprof.dll"))).ok()?, name) }
+}
+
+/// Place in `MODES`. `None`: another plan is in use, for which Windows has no modes.
+pub fn power_mode() -> Option<usize> {
+    unsafe {
+        let mut plan = std::ptr::null_mut();
+        PowerGetActiveScheme(None, &mut plan).ok().ok()?;
+        let balanced = !plan.is_null() && *plan == BALANCED;
+        let _ = LocalFree(Some(HLOCAL(plan as _)));
+        let get: extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(powrprof(s!("PowerGetEffectiveOverlayScheme"))?);
+        let mut now = GUID::zeroed();
+        if !balanced || get(&mut now) != 0 {
+            return None;
+        }
+        MODES.iter().position(|m| *m == now).or((now == BETTER).then_some(2))
+    }
+}
+
+pub fn set_power_mode(i: usize) {
+    if let (Some(mode), Some(f)) = (MODES.get(i), powrprof(s!("PowerSetActiveOverlayScheme"))) {
+        let set: extern "system" fn(GUID) -> u32 = unsafe { std::mem::transmute(f) };
+        set(*mode);
     }
 }
 

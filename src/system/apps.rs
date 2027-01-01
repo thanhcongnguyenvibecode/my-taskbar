@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HMONITOR, HPALETTE, MONITOR_DEFAULTTONULL, MonitorFromWindow};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::*;
@@ -18,6 +19,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
+use super::icons::Icons;
 use super::tray::Image;
 
 /// Posted to the bar when `loaded` has something.
@@ -63,6 +65,8 @@ pub struct App {
     pub windows: Vec<HWND>,
     pub icon: Icon,
     pub bounce: Option<std::time::Instant>,
+    /// How far it is still drawn from its place, px: it slides there after a change of order.
+    pub shift: f32,
 }
 
 pub fn is_app_window(h: HWND) -> bool {
@@ -177,17 +181,41 @@ fn aumid_of(store: &IPropertyStore) -> String {
     unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.map(|v| v.to_string()).unwrap_or_default()
 }
 
-pub fn exe_of(h: HWND) -> String {
+/// What `ask` says about the process `pid`: it writes text and its length, and returns whether there is any.
+fn of_process(pid: u32, ask: impl Fn(HANDLE, PWSTR, &mut u32) -> bool) -> Option<String> {
     unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut b = [0u16; 1024];
         let mut n = b.len() as u32;
-        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_ok();
+        let ok = ask(p, PWSTR(b.as_mut_ptr()), &mut n);
         let _ = CloseHandle(p);
-        if ok { String::from_utf16_lossy(&b[..n as usize]) } else { String::new() }
+        ok.then(|| String::from_utf16_lossy(&b[..n as usize]))
     }
+}
+
+fn pid_of(h: HWND) -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    pid
+}
+
+pub fn exe_of_process(pid: u32) -> Option<String> {
+    of_process(pid, |p, b, n| unsafe { QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, b, n) }.is_ok())
+}
+
+/// What Start calls the Store app of a process.
+pub fn store_name(pid: u32) -> Option<String> {
+    display_name(&apps_folder(&package_aumid(pid)?))
+}
+
+pub fn exe_of(h: HWND) -> String {
+    exe_of_process(pid_of(h)).unwrap_or_default()
+}
+
+/// The id of a Store app whose window does not tell it, such as Photos: its exe has no icon of its own.
+fn package_aumid(pid: u32) -> Option<String> {
+    let id = of_process(pid, |p, b, n| unsafe { GetApplicationUserModelId(p, n, Some(b)) } == ERROR_SUCCESS)?;
+    Some(id.trim_end_matches('\0').into())
 }
 
 pub fn shell_item<T: Interface>(path: &str) -> Result<T> {
@@ -211,7 +239,7 @@ pub fn pin_of(name: &str, launch: &str, exe: &str) -> App {
 }
 
 fn pin(name: String, id: Ident, launch: String) -> App {
-    App { id, name, launch, pinned: true, windows: vec![], icon: Icon::Unknown, bounce: None }
+    App { id, name, launch, pinned: true, windows: vec![], icon: Icon::Unknown, bounce: None, shift: 0.0 }
 }
 
 /// One pin per line: name, aumid, exe, launch, separated by tabs.
@@ -283,6 +311,7 @@ impl Idents {
             return i.clone();
         }
         let aumid = unsafe { SHGetPropertyStoreForWindow::<IPropertyStore>(h) }.map(|s| aumid_of(&s)).unwrap_or_default();
+        let aumid = if aumid.is_empty() { package_aumid(pid_of(h)).unwrap_or_default() } else { aumid };
         let id = Ident::new(&aumid, &exe_of(h));
         // A UWP frame gets its AUMID a moment after it appears: ask again next time.
         if !(id.aumid.is_empty() && id.exe.ends_with("applicationframehost.exe")) {
@@ -295,7 +324,9 @@ impl Idents {
 /// Re-read the open windows into `apps`, keeping order and icons.
 pub fn refresh(apps: &mut Vec<App>, idents: &mut Idents) {
     unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
-        if is_app_window(h) {
+        // Apps may ask the taskbar to leave a window out: Explorer marks it with this.
+        let unwanted = || !unsafe { GetPropW(h, w!("ITaskList_Deleted")) }.is_invalid();
+        if is_app_window(h) && !unwanted() {
             unsafe { (*(out.0 as *mut Vec<HWND>)).push(h) };
         }
         true.into()
@@ -349,14 +380,12 @@ pub fn load_icons(bar: HWND, apps: &mut [App], px: i32) {
     let bar = bar.0 as isize;
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let wic = CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER);
+        let mut icons = Icons::new(px, true);
         for (id, sources) in all {
-            let read = |wic| sources.iter().filter(|s| !s.is_empty()).find_map(|s| pixels(&shell_picture(wic, s, px, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)?));
-            let image = wic.as_ref().ok().and_then(read);
+            let image = sources.iter().filter(|s| !s.is_empty()).find_map(|s| icons.read(s));
             LOADED.lock().unwrap().push((bar, (id, px, image)));
             let _ = PostMessageW(Some(HWND(bar as _)), WM_ICONS, WPARAM(0), LPARAM(0));
         }
-        drop(wic);
         CoUninitialize();
     });
 }

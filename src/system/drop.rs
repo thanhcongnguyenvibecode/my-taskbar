@@ -1,5 +1,5 @@
 //! Files dragged onto the bar. Resting on an app brings its window up, to drop the file inside it; letting go on the
-//! icon opens the file with that app, which is what dropping on its shortcut does.
+//! icon opens the file with that app, which is what dropping on its shortcut does. And files dragged out of the Start panel.
 
 use std::cell::{Cell, RefCell};
 
@@ -9,12 +9,17 @@ use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, PostMessageW, SM_SWAPBUTTON, WM_APP};
 use windows::core::*;
 
 /// Posted while something is dragged over the bar: wparam 0 = it left or was dropped, 1 = it is over the screen point
 /// in lparam, 2 = the same, with files.
 pub const WM_DRAG: u32 = WM_APP + 5;
+
+/// Posted when what `give` had the mouse carry is dropped, or not.
+pub const WM_GIVEN: u32 = WM_APP + 16;
 
 thread_local! {
     /// What opens a file dropped right now: the bar keeps this up to date.
@@ -105,6 +110,39 @@ impl IDropTarget_Impl for Target_Impl {
         }
         unsafe { *effect = done };
         Ok(())
+    }
+}
+
+/// The left button is down: have the mouse carry the file `path`, to be dropped into any app. The caller must be the thread
+/// whose window was pressed. Dragging is a loop of its own, so another thread does it, or the bar would stand still and could
+/// not bring up the window to drop into.
+pub fn give(bar: HWND, path: String) {
+    let (bar, pressed) = (bar.0 as isize, unsafe { GetCurrentThreadId() });
+    std::thread::spawn(move || unsafe {
+        let me = GetCurrentThreadId();
+        if OleInitialize(None).is_ok() {
+            // The state of the button, and the right to follow the mouse, are those of the thread that was pressed.
+            let _ = AttachThreadInput(me, pressed, true);
+            let _ = carry(&path);
+            let _ = AttachThreadInput(me, pressed, false);
+            OleUninitialize();
+        }
+        let _ = PostMessageW(Some(HWND(bar as _)), WM_GIVEN, WPARAM(0), LPARAM(0));
+    });
+}
+
+fn carry(path: &str) -> Result<()> {
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        // The same as from a folder of Explorer: every app that takes files knows it.
+        let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
+        let left = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        // Let go meanwhile: it would be dropped right here.
+        if GetAsyncKeyState(left.0 as i32) >= 0 {
+            return Ok(());
+        }
+        // Never a move: the file stays where it is.
+        SHDoDragDrop(None, &data, None, DROPEFFECT_COPY | DROPEFFECT_LINK).map(|_| ())
     }
 }
 
